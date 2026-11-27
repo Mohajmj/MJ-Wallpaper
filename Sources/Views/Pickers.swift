@@ -1,0 +1,119 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+/// Photos picker (PHPicker needs no photo-library permission). Every chosen video is copied out of the
+/// provider's short-lived temp file *synchronously inside the callback* into a private `mj-import-*` folder,
+/// keeping its original file name. The store later moves it into the library and deletes that folder.
+struct PhotoVideoPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    var onError: (String) -> Void
+    /// Called as soon as the picker closes (before the chosen videos finish copying) so the sheet can be dismissed.
+    var onFinish: () -> Void = {}
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var c = PHPickerConfiguration()
+        c.filter = .videos
+        c.selectionLimit = 0                       // multiple selection
+        let p = PHPickerViewController(configuration: c)
+        p.delegate = context.coordinator
+        return p
+    }
+    func updateUIViewController(_ vc: PHPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coord { Coord(onPick, onError, onFinish) }
+
+    final class Coord: NSObject, PHPickerViewControllerDelegate {
+        let onPick: ([URL]) -> Void
+        let onError: (String) -> Void
+        let onFinish: () -> Void
+        init(_ f: @escaping ([URL]) -> Void, _ e: @escaping (String) -> Void, _ c: @escaping () -> Void) { onPick = f; onError = e; onFinish = c }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            DispatchQueue.main.async { self.onFinish() }
+            guard !results.isEmpty else { return }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var urls: [URL] = []
+            var errors: [String] = []
+            for r in results {
+                let provider = r.itemProvider
+                let typeID = provider.registeredTypeIdentifiers.first { UTType($0)?.conforms(to: .movie) == true } ?? UTType.movie.identifier
+                group.enter()
+                provider.loadFileRepresentation(forTypeIdentifier: typeID) { url, error in
+                    defer { group.leave() }
+                    guard let url = url else {
+                        lock.lock(); errors.append(error?.localizedDescription ?? "Video URL unavailable"); lock.unlock()
+                        return
+                    }
+                    // The provider deletes `url` as soon as this closure returns: copy NOW.
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mj-import-" + UUID().uuidString)
+                    let tmp = dir.appendingPathComponent(url.lastPathComponent)
+                    do {
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        try FileManager.default.copyItem(at: url, to: tmp)
+                        lock.lock(); urls.append(tmp); lock.unlock()
+                    } catch {
+                        try? FileManager.default.removeItem(at: dir)
+                        lock.lock(); errors.append(error.localizedDescription); lock.unlock()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                if !errors.isEmpty { self.onError(errors.joined(separator: "\n")) }
+                if !urls.isEmpty { self.onPick(urls) }
+            }
+        }
+    }
+}
+
+/// Files picker for videos (iCloud Drive, On My Device, third-party providers).
+/// URLs are security-scoped: the store starts/stops access around the copy.
+struct VideoFilePicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    var onCancel: () -> Void = {}
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let p = UIDocumentPickerViewController(forOpeningContentTypes: [.movie], asCopy: true)
+        p.allowsMultipleSelection = true
+        p.delegate = context.coordinator
+        return p
+    }
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coord { Coord(onPick, onCancel) }
+
+    final class Coord: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        let onCancel: () -> Void
+        init(_ f: @escaping ([URL]) -> Void, _ c: @escaping () -> Void) { onPick = f; onCancel = c }
+        func documentPicker(_ c: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { onPick(urls) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onCancel() }
+    }
+}
+
+struct FolderPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    var onCancel: () -> Void = {}
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let p = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        p.delegate = context.coordinator
+        return p
+    }
+    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
+    func makeCoordinator() -> Coord { Coord(onPick, onCancel) }
+    final class Coord: NSObject, UIDocumentPickerDelegate {
+        let onPick: (URL) -> Void
+        let onCancel: () -> Void
+        init(_ f: @escaping (URL) -> Void, _ c: @escaping () -> Void) { onPick = f; onCancel = c }
+        func documentPicker(_ c: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let u = urls.first else { onCancel(); return }
+            onPick(u)
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onCancel() }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}

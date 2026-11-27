@@ -1,0 +1,50 @@
+
+name: Build MJ-Wallpaper 1.1
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout merged project
+        uses: actions/checkout@v4
+
+      - name: Verify merged project files
+        run: |
+          test -f project.yml
+          test -f Sources/Engine/TendiesBuilder.swift
+          test -f Resources/Video-B-anim.tendies
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned IPA
+        run: bash tools/build_ipa.sh
+
+      - name: Verify IPA
+        run: |
+          test -s MJ-Wallpaper.ipa
+          unzip -t MJ-Wallpaper.ipa
+          unzip -l MJ-Wallpaper.ipa | grep 'Payload/MJWallpaper.app/MJWallpaper'
+          unzip -l MJ-Wallpaper.ipa | grep 'Payload/MJWallpaper.app/Info.plist'
+          unzip -l MJ-Wallpaper.ipa | grep 'Payload/MJWallpaper.app/Video-B-anim.tendies'
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MJ-Wallpaper-1.1-unsigned-IPA
+          path: MJ-Wallpaper.ipa
+          if-no-files-found: error
