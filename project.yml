@@ -35,6 +35,8 @@ targets:
       properties:
         CFBundleDisplayName: MJ Wallpaper
         CFBundleDevelopmentRegion: en
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleLocalizations: [en, ar]
         UILaunchScreen: {}
         UIFileSharingEnabled: true
