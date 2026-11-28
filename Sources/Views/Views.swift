@@ -4,13 +4,14 @@ import UniformTypeIdentifiers
 private func T(_ k: String) -> Text { Text(Loc.t(k)) }
 
 enum RootSheet: Identifiable {
-    case settings, create(URL?), photos, files
+    case settings, create(URL?), photos, files, share(URL)
     var id: String {
         switch self {
         case .settings: return "settings"
         case .create(let u): return "create-" + (u?.path ?? "")
         case .photos: return "photos"
         case .files: return "files"
+        case .share(let u): return "share-" + u.path
         }
     }
 }
@@ -53,7 +54,7 @@ struct RootView: View {
                     header
                     hero
                     createButton
-                    mediaButton
+                    progressPanel
                     recentSection
                 }
                 .padding(.horizontal, 22)
@@ -90,11 +91,22 @@ struct RootView: View {
             CreateView(job: job, initialVideo: v).environmentObject(store)
         case .photos:
             PhotoVideoPicker(
-                onPick: { store.importVideos($0, removeSources: true) },
-                onError: { store.logError("photo picker: \($0)"); store.notice = Notice(message: $0) },
+                selectionLimit: 1,
+                onPick: { urls in
+                    store.importVideos(urls, removeSources: true) { summary in
+                        DispatchQueue.main.async {
+                            if let video = summary.imported.first {
+                                job.start(video: video, name: "", store: store)
+                            }
+                        }
+                    }
+                },
+                onError: { store.logError("photo picker: \\($0)"); store.notice = Notice(message: $0) },
                 onFinish: { sheet = nil })
         case .files:
             VideoFilePicker(onPick: { urls in sheet = nil; DispatchQueue.main.async { store.importVideos(urls) } }, onCancel: { sheet = nil })
+        case .share(let u):
+            ShareSheet(items: [u])
         }
     }
 
@@ -136,7 +148,7 @@ struct RootView: View {
     }
 
     private var createButton: some View {
-        Button { sheet = .create(nil) } label: {
+        Button { sheet = .photos } label: {
             HStack(spacing: 13) {
                 Image(systemName: "sparkles").font(.system(size: 19, weight: .semibold))
                 Text(store.isArabic ? "إنشاء خلفية جديدة" : "Create New Wallpaper").font(.system(size: 17, weight: .bold))
@@ -150,70 +162,80 @@ struct RootView: View {
         .buttonStyle(PlainButtonStyle())
     }
 
-    private var mediaButton: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(store.isArabic ? "إضافة وسائط" : "ADD MEDIA").font(.system(size: 11, weight: .bold)).kerning(1.8).foregroundColor(.white.opacity(0.55))
-            Button { sheet = .photos } label: {
-                HStack(spacing: 15) {
-                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 22, weight: .medium)).foregroundColor(Color(red: 0.48, green: 0.70, blue: 1))
-                        .frame(width: 48, height: 48).background(blue.opacity(0.17)).cornerRadius(15)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(store.isArabic ? "الوسائط" : "Media").font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
-                        Text(store.isArabic ? "اختر فيديو من الصور أو استورده من الملفات" : "Choose a video from Photos or import from Files").font(.system(size: 11)).foregroundColor(.white.opacity(0.55)).lineLimit(2)
+    private var progressPanel: some View {
+        Group {
+            if job.running || job.message != nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(job.running ? Loc.t(job.stageKey) : (store.isArabic ? "تعذر إنشاء الخلفية" : "Wallpaper creation failed"))
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                    if job.running {
+                        GeometryReader { g in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.12))
+                                Capsule().fill(LinearGradient(colors: [blue, violet], startPoint: .leading, endPoint: .trailing))
+                                    .frame(width: g.size.width * CGFloat(max(0, min(job.percent, 100))) / 100)
+                            }
+                        }.frame(height: 9)
+                        Text("\(job.percent)%").font(.caption).foregroundColor(.white.opacity(0.7))
+                    } else if let message = job.message {
+                        Text(message).font(.caption).foregroundColor(.red.opacity(0.9))
                     }
-                    Spacer()
-                    Image(systemName: "plus.circle.fill").font(.system(size: 25)).foregroundColor(.white.opacity(0.85))
-                }.padding(15).background(Color.white.opacity(0.065)).overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.white.opacity(0.10), lineWidth: 1)).cornerRadius(20)
-            }.buttonStyle(PlainButtonStyle()).contextMenu {
-                Button { sheet = .photos } label: { Label(store.isArabic ? "الفيديوهات من الصور" : "Videos from Photos", systemImage: "photo") }
-                Button { sheet = .files } label: { Label(store.isArabic ? "استيراد من الملفات" : "Import from Files", systemImage: "folder") }
+                }.padding(16).background(Color.white.opacity(0.065)).cornerRadius(18)
             }
-            HStack(spacing: 10) {
-                Button { sheet = .photos } label: { Label(store.isArabic ? "الصور" : "Photos", systemImage: "photo") }
-                Button { sheet = .files } label: { Label(store.isArabic ? "الملفات" : "Files", systemImage: "folder") }
-            }
-            .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.65))
         }
     }
 
     private var recentSection: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text(store.isArabic ? "الفيديوهات المضافة" : "ADDED VIDEOS").font(.system(size: 11, weight: .bold)).kerning(1.8).foregroundColor(.white.opacity(0.55))
+                Text(store.isArabic ? "الخلفيات الناتجة" : "CREATED WALLPAPERS")
+                    .font(.system(size: 11, weight: .bold)).kerning(1.8)
+                    .foregroundColor(.white.opacity(0.55))
                 Spacer()
-                Text("\(store.videos.count)").font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundColor(.white.opacity(0.55))
+                Text("\\(store.outputs.count)")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundColor(.white.opacity(0.55))
             }
-            if store.videos.isEmpty {
+            if store.outputs.isEmpty {
                 HStack(spacing: 12) {
-                    Image(systemName: "film.stack").font(.system(size: 25)).foregroundColor(violet.opacity(0.9))
-                    Text(store.isArabic ? "الفيديوهات التي تستوردها ستظهر هنا" : "Your imported videos will appear here")
+                    Image(systemName: "sparkles.rectangle.stack")
+                        .font(.system(size: 25)).foregroundColor(violet)
+                    Text(store.isArabic ? "الخلفيات التي تنشئها ستظهر هنا" : "Your created wallpapers will appear here")
                         .font(.system(size: 13)).foregroundColor(.white.opacity(0.55))
                     Spacer(minLength: 0)
-                }.padding(17).frame(maxWidth: .infinity).background(Color.white.opacity(0.045)).cornerRadius(18)
+                }.padding(17).frame(maxWidth: .infinity)
+                    .background(Color.white.opacity(0.045)).cornerRadius(18)
             } else {
-                ForEach(Array(store.videos.prefix(4)), id: \.self) { video in
+                ForEach(Array(store.outputs.prefix(6))) { output in
                     HStack(spacing: 12) {
-                        Image(systemName: "play.rectangle.fill").font(.system(size: 21)).foregroundColor(.white).frame(width: 46, height: 46).background(violet.opacity(0.22)).cornerRadius(13)
+                        Image(systemName: "livephoto").font(.system(size: 21))
+                            .foregroundColor(.white).frame(width: 46, height: 46)
+                            .background(violet.opacity(0.22)).cornerRadius(13)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(video.lastPathComponent).font(.system(size: 13, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-                            if let info = store.infos[video.path] {
-                                Text(String(format: "%.1fs  •  %d × %d", info.duration, info.width, info.height)).font(.system(size: 10)).foregroundColor(.white.opacity(0.5))
-                            }
+                            Text(output.url.lastPathComponent)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white).lineLimit(1)
+                            Text(String(format: "%.2f MB", Double(output.size) / 1_048_576))
+                                .font(.system(size: 10)).foregroundColor(.white.opacity(0.5))
                         }
                         Spacer()
-                        Image(systemName: store.isArabic ? "chevron.left" : "chevron.right").font(.system(size: 11, weight: .bold)).foregroundColor(.white.opacity(0.35))
+                        Button { sheet = .share(output.url) } label: {
+                            Image(systemName: "square.and.arrow.up").foregroundColor(.white.opacity(0.8))
+                        }.buttonStyle(BorderlessButtonStyle())
                     }.padding(12).background(Color.white.opacity(0.055)).cornerRadius(16)
-                    .contentShape(Rectangle())
-                    .onTapGesture { sheet = .create(video) }
-                    .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
                     .contextMenu {
-                        Button { sheet = .create(video) } label: { Label(Loc.t("create.start"), systemImage: "wand.and.stars") }
-                        Button { alert = .delete(video) } label: { Label(Loc.t("common.delete"), systemImage: "trash") }
+                        Button { sheet = .share(output.url) } label: {
+                            Label(store.isArabic ? "مشاركة" : "Share", systemImage: "square.and.arrow.up")
+                        }
+                        Button { alert = .delete(output.url) } label: {
+                            Label(store.isArabic ? "حذف" : "Delete", systemImage: "trash")
+                        }
                     }
                 }
             }
         }
     }
+
 }
 
 func infoRows(_ i: VideoInfo) -> [(String, String)] {
@@ -394,7 +416,6 @@ final class ConversionJob: ObservableObject {
     @Published var stageKey = "stage.analyze"
     @Published var result: BuildReport?
     @Published var resultURL: URL?
-    @Published var externalName: String?
     @Published var message: String?          // error or warning text
     private var cancel = CancelFlag()
     private let bg = BackgroundGuard()
@@ -408,7 +429,7 @@ final class ConversionJob: ObservableObject {
             message = EngineError.unsupportedFormat(video.pathExtension.lowercased()).localizedDescription; return
         }
         let out = store.uniqueOutput(name.isEmpty ? video.deletingPathExtension().lastPathComponent : name)
-        running = true; percent = 0; result = nil; resultURL = nil; externalName = nil; message = nil
+        running = true; percent = 0; result = nil; resultURL = nil; message = nil
         stageKey = "stage.analyze"
         cancel = CancelFlag(); let flag = cancel
         let began = Date()
@@ -424,12 +445,27 @@ final class ConversionJob: ObservableObject {
                     DispatchQueue.main.async { self.percent = p; self.stageKey = key }
                 }
                 let delivery = store.deliver(out)
-                store.record(video: video, output: out, ok: true, report: r, elapsed: Date().timeIntervalSince(began))
+                if let failure = delivery.message {
+                    try? FileManager.default.removeItem(at: out)
+                    store.logError("delivery failed for \(video.lastPathComponent): \(failure)")
+                    store.record(video: video, output: out, ok: false, report: nil,
+                                 elapsed: Date().timeIntervalSince(began))
+                    DispatchQueue.main.async {
+                        self.result = nil
+                        self.resultURL = nil
+                        self.message = failure
+                        self.running = false
+                        self.bg.end()
+                    }
+                    return
+                }
+
+                store.record(video: video, output: out, ok: true, report: r,
+                             elapsed: Date().timeIntervalSince(began))
                 DispatchQueue.main.async {
                     self.result = r
                     self.resultURL = delivery.shareURL
-                    self.externalName = delivery.externalURL?.deletingLastPathComponent().lastPathComponent
-                    self.message = delivery.message
+                    self.message = nil
                     self.running = false
                     self.bg.end()
                 }
@@ -482,7 +518,18 @@ struct CreateView: View {
                     if job.running {
                         VStack(alignment: .leading, spacing: 8) {
                             T(job.stageKey).font(.subheadline)
-                            ProgressView(value: Double(job.percent), total: 100)
+                            GeometryReader { geo in
+    ZStack(alignment: .leading) {
+        Capsule().fill(Color.white.opacity(0.10))
+        Capsule().fill(LinearGradient(
+            gradient: Gradient(colors: [
+                Color(red: 0.22, green: 0.48, blue: 1.0),
+                Color(red: 0.58, green: 0.30, blue: 0.98)
+            ]),
+            startPoint: .leading, endPoint: .trailing
+        )).frame(width: geo.size.width * CGFloat(max(0, min(job.percent, 100))) / 100)
+    }
+}.frame(height: 9)
                             Text("\(job.percent)%").font(.caption).foregroundColor(.secondary)
                         }
                         Button { job.cancelRunning() } label: { T("create.cancel") }
@@ -498,7 +545,6 @@ struct CreateView: View {
                     Section(header: T("result.ok")) {
                         row("result.frames", "\(r.frames)"); row("result.refs", "\(r.refs)")
                         row("result.missing", "\(r.missing)"); row("result.zip", r.zipOK ? Loc.t("status.ok") : Loc.t("status.fail"))
-                        if let folder = job.externalName { row("create.saved.external", folder) }
                         Button { share = true } label: { Label(Loc.t("result.share"), systemImage: "square.and.arrow.up") }
                     }
                 }
@@ -568,47 +614,50 @@ struct ReportsView: View {
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.presentationMode) private var presentation
-    @State private var showFolder = false
+
     var body: some View {
         NavigationView {
             Form {
                 Section {
                     Picker(Loc.t("settings.language"), selection: $store.language) {
-                        T("lang.system").tag("system"); T("lang.ar").tag("ar"); T("lang.en").tag("en") }
-                }   // (Appearance picker removed: the 1.1 home design is dark-only, so the control would do nothing)
+                        T("lang.system").tag("system")
+                        T("lang.ar").tag("ar")
+                        T("lang.en").tag("en")
+                    }
+                }
                 Section {
                     NavigationLink(destination: LibraryView()) { T("settings.library") }
                     NavigationLink(destination: ReportsView()) { T("settings.reports") }
                 }
-                Section(header: T("settings.output"), footer: footer) {
-                    Text(store.customOutputName ?? Loc.t("settings.output.default")).foregroundColor(.secondary)
-                    Button { showFolder = true } label: { T("settings.output.choose") }
-                    if store.customOutputName != nil || store.folderNeedsReselect {
-                        Button { store.resetOutputFolder() } label: { T("settings.output.default") }
-                    }
+                Section(header: T("settings.output")) {
+                    Text(Loc.t("settings.output.default")).foregroundColor(.secondary)
+                    T("settings.output.hint")
                 }
                 Section(header: T("settings.errors")) {
                     NavigationLink(destination: ErrorLogView()) { T("settings.errors") }
                     Button { store.clear(store.errorsURL) } label: { T("settings.errors.clear") }
                 }
-                Section { NavigationLink(destination: AboutView()) { T("about.title") } }
+                Section {
+                    NavigationLink(destination: AboutView()) { T("about.title") }
+                }
             }
+            .listRowBackground(Color.white.opacity(0.065))
+            .foregroundColor(.white)
+            .accentColor(Color(red: 0.22, green: 0.48, blue: 1.0))
+            .background(LinearGradient(
+                gradient: Gradient(colors: [
+                    Color(red: 0.035, green: 0.045, blue: 0.105),
+                    Color(red: 0.075, green: 0.055, blue: 0.17)
+                ]),
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ))
             .navigationTitle(Loc.t("tab.settings"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button { presentation.wrappedValue.dismiss() } label: { T("common.close") }
                 }
             }
-            .sheet(isPresented: $showFolder) {
-                FolderPicker(onPick: { url in showFolder = false; store.setOutputFolder(url) },
-                             onCancel: { showFolder = false })
-            }
-        }.navigationViewStyle(StackNavigationViewStyle())
-    }
-
-    @ViewBuilder private var footer: some View {
-        if store.folderNeedsReselect { T("settings.output.reselect").foregroundColor(.orange) }
-        else { T("settings.output.hint") }
+        }.navigationViewStyle(StackNavigationViewStyle()).preferredColorScheme(.dark)
     }
 }
 

@@ -5,18 +5,21 @@
 "stage.analyze"="1/5 Analyzing video"; "stage.extract"="2/5 Extracting frames"; "stage.build"="3/5 Building wallpaper"; "stage.validate"="4/5 Validating archive"; "stage.done"="5/5 Done";
 "result.ok"="Wallpaper created and verified"; "result.share"="Share / Save to Files"; "result.frames"="Frames"; "result.refs"="Animation references"; "result.missing"="Missing references"; "result.zip"="Archive check";
 "reports.archive"="Report archive"; "reports.history"="Conversion history"; "reports.empty"="Nothing here yet."; "reports.clear"="Clear all"; "status.ok"="Succeeded"; "status.fail"="Failed";
-"settings.language"="Language"; "settings.appearance"="Appearance"; "settings.output"="Save location"; "settings.output.default"="App folder (visible in Files)"; "settings.output.choose"="Choose folder…";
+"settings.language"="Language"; "settings.appearance"="Appearance"; "settings.output"="Save location"; "settings.output.default"="App folder: MJ-Wallpapers (visible in Files)";
 "settings.templates"="Templates"; "settings.template.import"="Import template (.tendies)"; "settings.template.default"="Built-in template"; "settings.errors"="Error log"; "settings.errors.clear"="Clear error log";
 "about.title"="About"; "about.app"="Application"; "about.dev"="Developer"; "about.x"="X profile"; "about.privacy"="Free. No ads. No subscriptions. All processing is local; no file leaves your device.";
 "common.delete"="Delete"; "common.cancel"="Cancel"; "common.ok"="OK"; "error.title"="Error"; "lang.system"="System"; "lang.ar"="العربية"; "lang.en"="English";
 "appearance.system"="System"; "appearance.light"="Light"; "appearance.dark"="Dark"; "common.confirm"="Are you sure?";
 
 "lib.videos"="Videos"; "lib.wallpapers"="Wallpapers"; "lib.wallpapers.empty"="No wallpapers yet. Create one from the Create tab."; "lib.unsupported"="Unsupported format (use MP4, MOV or M4V)";
-"status.cancelled"="Cancelled"; "create.cancelled"="Conversion cancelled."; "create.saved.external"="Also saved to folder"; "create.template.missing"="The built-in template is missing from the app.";
-"about.version"="Version"; "settings.output.hint"="Wallpapers are always kept inside the app; the chosen folder gets an extra copy."; "settings.output.reselect"="The chosen folder is no longer accessible. Choose it again, or use the app folder."; "settings.output.notWritable"="Cannot write to this folder. Choose another folder.";
+"status.cancelled"="Cancelled"; "create.cancelled"="Conversion cancelled."; "create.template.missing"="The built-in template is missing from the app.";
+"about.version"="Version"; "settings.output.hint"="All wallpapers are saved automatically in the MJ-Wallpapers folder in Files.";
 "err.noVideoTrack"="The file has no video track."; "err.noFrames"="No frames could be read from this video."; "err.reader"="Could not read the video: %@"; "err.template"="Template problem: %@"; "err.validation"="The finished file failed its integrity check: %@"; "err.cancelled"="Cancelled";
 "err.unsupported"="Format “%@” is not supported. Use MP4, MOV or M4V."; "err.unreadable"="“%@” cannot be opened. The file may be damaged."; "err.storage"="Not enough free storage. Needed about %@ MB, available %@ MB."; "err.tooMany"="This video is too long (more than %d frames). Use a shorter clip.";
 "import.err.unsupported"="Format “%@” is not supported. Use MP4, MOV or M4V."; "import.err.empty"="The file is empty."; "import.err.invalid"="This is not a playable video, or the file is damaged."; "import.err.space"="Not enough free storage to import this video."; "import.err.access"="Could not read the file: %@";
-"deliver.err.folder"="The chosen save folder is no longer accessible. The wallpaper is kept inside the app; choose the folder again in Settings."; "deliver.err.copy"="Could not save a copy to the chosen folder. The wallpaper is kept inside the app and can be shared from the Library.";
 
 "settings.library"="Library & Wallpapers"; "settings.reports"="Reports & History"; "common.close"="Close";
+
+"deliver.err.save"="Could not verify the wallpaper saved inside the app.";
+
+"storage.err.create"="Could not create the app's wallpaper storage folder.";

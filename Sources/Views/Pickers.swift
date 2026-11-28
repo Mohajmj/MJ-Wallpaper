@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// provider's short-lived temp file *synchronously inside the callback* into a private `mj-import-*` folder,
 /// keeping its original file name. The store later moves it into the library and deletes that folder.
 struct PhotoVideoPicker: UIViewControllerRepresentable {
+    var selectionLimit: Int = 0
     var onPick: ([URL]) -> Void
     var onError: (String) -> Void
     /// Called as soon as the picker closes (before the chosen videos finish copying) so the sheet can be dismissed.
@@ -14,7 +15,7 @@ struct PhotoVideoPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var c = PHPickerConfiguration()
         c.filter = .videos
-        c.selectionLimit = 0                       // multiple selection
+        c.selectionLimit = selectionLimit                       // multiple selection
         let p = PHPickerViewController(configuration: c)
         p.delegate = context.coordinator
         return p
@@ -86,28 +87,6 @@ struct VideoFilePicker: UIViewControllerRepresentable {
         let onCancel: () -> Void
         init(_ f: @escaping ([URL]) -> Void, _ c: @escaping () -> Void) { onPick = f; onCancel = c }
         func documentPicker(_ c: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { onPick(urls) }
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onCancel() }
-    }
-}
-
-struct FolderPicker: UIViewControllerRepresentable {
-    var onPick: (URL) -> Void
-    var onCancel: () -> Void = {}
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let p = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-        p.delegate = context.coordinator
-        return p
-    }
-    func updateUIViewController(_ vc: UIDocumentPickerViewController, context: Context) {}
-    func makeCoordinator() -> Coord { Coord(onPick, onCancel) }
-    final class Coord: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        let onCancel: () -> Void
-        init(_ f: @escaping (URL) -> Void, _ c: @escaping () -> Void) { onPick = f; onCancel = c }
-        func documentPicker(_ c: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let u = urls.first else { onCancel(); return }
-            onPick(u)
-        }
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onCancel() }
     }
 }

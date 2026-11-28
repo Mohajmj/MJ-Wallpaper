@@ -1,5 +1,5 @@
 
-name: Build MJ-Wallpaper 1.1
+name: Build MJ-Wallpaper 1.2
 
 on:
   workflow_dispatch:
@@ -42,9 +42,25 @@ jobs:
           unzip -l MJ-Wallpaper.ipa | grep 'Payload/MJWallpaper.app/Info.plist'
           unzip -l MJ-Wallpaper.ipa | grep 'Payload/MJWallpaper.app/Video-B-anim.tendies'
 
+      - name: Verify app version and Files access
+        run: |
+          python3 - <<'PYVERIFY'
+          import zipfile, plistlib
+          with zipfile.ZipFile("MJ-Wallpaper.ipa") as z:
+              names = [n for n in z.namelist() if n.startswith("Payload/") and n.endswith("/Info.plist")]
+              assert len(names) == 1, names
+              info = plistlib.loads(z.read(names[0]))
+          assert info.get("CFBundleShortVersionString") == "1.2.0", info
+          assert str(info.get("CFBundleVersion")) == "3", info
+          assert info.get("UIFileSharingEnabled") is True, info
+          assert info.get("LSSupportsOpeningDocumentsInPlace") is True, info
+          print("PASS: IPA version 1.2.0 (3)")
+          print("PASS: Files sharing enabled")
+          print("PASS: Open documents in place enabled")
+          PYVERIFY
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: MJ-Wallpaper-1.1-unsigned-IPA
+          name: MJ-Wallpaper-1.2-unsigned-IPA
           path: MJ-Wallpaper.ipa
           if-no-files-found: error

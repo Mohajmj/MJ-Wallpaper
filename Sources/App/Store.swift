@@ -45,7 +45,6 @@ struct ImportSummary {
 /// `shareURL` is ALWAYS the internal copy (it is never lost, and sharing it needs no folder permission).
 struct DeliveryResult {
     var shareURL: URL
-    var externalURL: URL?
     var errorKey: String?
     var errorDetail: String?
     var message: String? {
@@ -69,7 +68,6 @@ enum ImportError: Error, LocalizedError {
 
 final class AppStore: ObservableObject {
     static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    static let bookmarkKey = "outputBookmark"
 
     let libraryDir: URL
     let outputDir: URL
@@ -92,9 +90,6 @@ final class AppStore: ObservableObject {
     @Published var notice: Notice?
     @Published var language: String { didSet { ud.set(language, forKey: "lang"); Loc.lang = language } }
     @Published var appearance: String { didSet { ud.set(appearance, forKey: "appearance") } }
-    @Published var customOutputName: String? = nil
-    /// True when a folder was chosen before but its bookmark no longer resolves (folder deleted / permission revoked).
-    @Published var folderNeedsReselect = false
 
     init(baseDirectory: URL = AppStore.docs, defaults: UserDefaults = .standard) {
         libraryDir = baseDirectory.appendingPathComponent("MJ-Library")
@@ -106,8 +101,14 @@ final class AppStore: ObservableObject {
         language = defaults.string(forKey: "lang") ?? "system"
         appearance = defaults.string(forKey: "appearance") ?? "system"
         Loc.lang = language
-        for d in [libraryDir, outputDir] { try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true) }
-        refreshFolderState()
+        do {
+            for d in [libraryDir, outputDir] {
+                try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            }
+        } catch {
+            notice = Notice(message: Loc.t("storage.err.create") + "\n" + error.localizedDescription)
+            logError("storage directory creation failed: \(error)")
+        }
         trimErrorLog()
         cleanTemporaryFiles()
         reload()
@@ -237,105 +238,31 @@ final class AppStore: ObservableObject {
 
     func templateURL() -> URL? { Bundle.main.url(forResource: "Video-B-anim", withExtension: "tendies") }
 
-    // MARK: output folder (security-scoped bookmark)
+    // MARK: internal output delivery
 
-    private func refreshFolderState() {
-        guard let b = ud.data(forKey: AppStore.bookmarkKey) else { customOutputName = nil; folderNeedsReselect = false; return }
-        if let r = resolveBookmark(b) { customOutputName = r.url.lastPathComponent; folderNeedsReselect = false }
-        else { customOutputName = nil; folderNeedsReselect = true }
-    }
-
-    /// Stores a bookmark for the picked folder after proving it is writable.
-    @discardableResult
-    func setOutputFolder(_ u: URL) -> Bool {
-        let access = u.startAccessingSecurityScopedResource()
-        logError("folder: picked \(u.lastPathComponent) security scope access=\(access)")
-        defer { if access { u.stopAccessingSecurityScopedResource() } }
-        do {
-            let probe = u.appendingPathComponent(".mj-write-test-\(UUID().uuidString)")
-            guard FileManager.default.createFile(atPath: probe.path, contents: Data([0x4D, 0x4A])) else {
-                throw NSError(domain: "MJWallpaper.Folder", code: 1, userInfo: [NSLocalizedDescriptionKey: Loc.t("settings.output.notWritable")])
-            }
-            try? FileManager.default.removeItem(at: probe)
-            let b = try u.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            ud.set(b, forKey: AppStore.bookmarkKey)
-            customOutputName = u.lastPathComponent
-            folderNeedsReselect = false
-            logError("setOutputFolder: saved bookmark for \(u.lastPathComponent)")
-            return true
-        } catch {
-            logError("setOutputFolder failed: \(error)")
-            notice = Notice(message: Loc.t("settings.output.notWritable") + "\n" + error.localizedDescription)
-            return false
-        }
-    }
-
-    func resetOutputFolder() {
-        ud.removeObject(forKey: AppStore.bookmarkKey)
-        customOutputName = nil
-        folderNeedsReselect = false
-    }
-
-    private func resolveBookmark(_ b: Data) -> (url: URL, stale: Bool)? {
-        var stale = false
-        do {
-            let url = try URL(resolvingBookmarkData: b, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
-            return (url, stale)
-        } catch {
-            logError("bookmark: resolution failed: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    /// Copies a finished wallpaper to the chosen folder (if any). The internal copy is never removed.
     func deliver(_ file: URL) -> DeliveryResult {
-        let fm = FileManager.default
-        guard let b = ud.data(forKey: AppStore.bookmarkKey) else {
-            logError("deliver: no output folder selected; kept internally")
-            return DeliveryResult(shareURL: file)
-        }
-        var result = DeliveryResult(shareURL: file)
-        guard let resolved = resolveBookmark(b) else {
-            logError("deliver: invalid output folder bookmark")
-            DispatchQueue.main.async { self.folderNeedsReselect = true; self.customOutputName = nil }
-            result.errorKey = "deliver.err.folder"
-            return result
-        }
-        let folder = resolved.url
-        let access = folder.startAccessingSecurityScopedResource()
-        logError("deliver: security scope access=\(access) stale=\(resolved.stale)")
-        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        let result = DeliveryResult(shareURL: file)
+        let expectedDirectory = outputDir.standardizedFileURL
+        let actualDirectory = file.deletingLastPathComponent().standardizedFileURL
 
-        if resolved.stale, let fresh = try? folder.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-            ud.set(fresh, forKey: AppStore.bookmarkKey)
-            logError("bookmark: refreshed stale bookmark")
+        guard actualDirectory == expectedDirectory else {
+            logError("deliver: rejected file outside internal output directory")
+            var failed = result
+            failed.errorKey = "deliver.err.save"
+            failed.errorDetail = "unexpected output location"
+            return failed
         }
 
-        let sourceSize = ((try? fm.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        guard sourceSize > 0 else { result.errorKey = "deliver.err.copy"; result.errorDetail = "source missing"; return result }
+        let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        guard FileManager.default.fileExists(atPath: file.path), size > 0 else {
+            logError("deliver: output missing or empty: \(file.path)")
+            var failed = result
+            failed.errorKey = "deliver.err.save"
+            failed.errorDetail = "output file missing or empty"
+            return failed
+        }
 
-        let destination = uniqueURL(in: folder, base: file.deletingPathExtension().lastPathComponent, ext: file.pathExtension)
-        var coordError: NSError?
-        var copyError: Error?
-        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: destination, options: [], error: &coordError) { target in
-            do { try fm.copyItem(at: file, to: target) } catch { copyError = error }
-        }
-        let writeFailure: Error? = coordError.map { $0 as Error } ?? copyError
-        if let e = writeFailure {
-            logError("deliver: copy failed: \(e)")
-            try? fm.removeItem(at: destination)
-            result.errorKey = "deliver.err.copy"; result.errorDetail = e.localizedDescription
-            return result
-        }
-        let written = ((try? fm.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        guard written > 0, written == sourceSize else {
-            logError("deliver: verification failed for \(destination.path): \(written) != \(sourceSize)")
-            try? fm.removeItem(at: destination)
-            result.errorKey = "deliver.err.copy"
-            return result
-        }
-        logError("deliver: verified copy \(destination.lastPathComponent), \(written) bytes")
-        result.externalURL = destination
+        logError("deliver: verified internal file \(file.lastPathComponent), \(size) bytes")
         return result
     }
 
