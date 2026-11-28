@@ -296,6 +296,7 @@ enum LibrarySheet: Identifiable {
         case .files: return "files"
         case .info(let u): return "info-" + u.path
         case .share(let u): return "share-" + u.path
+        case .pendingName(let item): return "pending-" + item.id
         }
     }
 }
