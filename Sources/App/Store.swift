@@ -154,7 +154,7 @@ final class AppStore: ObservableObject {
         let source = file.standardizedFileURL
         guard source.deletingLastPathComponent() == outputDir.standardizedFileURL,
               FileManager.default.fileExists(atPath: source.path),
-              ((try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.intValue ?? 0) > 0 else {
+              ((try? FileManager.default.attributesOfItem(atPath: source.path))?[.size] as? NSNumber)?.intValue ?? 0 > 0 else {
             logError("queue rejected invalid staging file")
             return nil
         }
@@ -441,7 +441,7 @@ final class AppStore: ObservableObject {
             logError("deliver rejected unexpected staging path")
             return failure("unexpected staging location")
         }
-        let sourceSize = ((try? FileManager.default.attributesOfItem(atPath: file.path))[.size] as? NSNumber)?.int64Value ?? 0
+        let sourceSize = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
         guard FileManager.default.fileExists(atPath: file.path), sourceSize > 0 else {
             logError("deliver source missing or empty: \(file.path)")
             return failure("staging file missing or empty")
@@ -474,7 +474,7 @@ final class AppStore: ObservableObject {
             return failure(error.localizedDescription)
         }
 
-        let destinationSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))[.size] as? NSNumber)?.int64Value ?? 0
+        let destinationSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
         guard FileManager.default.fileExists(atPath: destination.path), destinationSize == sourceSize, destinationSize > 0 else {
             try? FileManager.default.removeItem(at: destination)
             logError("external delivery verification failed: \(destination.path)")

@@ -12,7 +12,6 @@ enum RootSheet: Identifiable {
         case .photos: return "photos"
         case .files: return "files"
         case .share(let u): return "share-" + u.path
-        case .pendingName(let item): return "pending-" + item.id
         case .outputFolder: return "output-folder"
         case .outputName: return "output-name"
         }
@@ -354,6 +353,8 @@ struct LibraryView: View {
             VideoInfoSheet(name: u.lastPathComponent, info: store.infos[u.path])
         case .share(let u):
             ShareSheet(items: [u])
+        case .pendingName(let item):
+            PendingOutputNameView(item: item).environmentObject(store)
         }
     }
 
