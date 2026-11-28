@@ -50,8 +50,8 @@ jobs:
               names = [n for n in z.namelist() if n.startswith("Payload/") and n.endswith("/Info.plist")]
               assert len(names) == 1, names
               info = plistlib.loads(z.read(names[0]))
-          assert info.get("CFBundleShortVersionString") == "1.2.0", info
-          assert str(info.get("CFBundleVersion")) == "3", info
+          assert info.get("CFBundleShortVersionString") == "1.2.1", info
+          assert str(info.get("CFBundleVersion")) == "4", info
           assert info.get("UIFileSharingEnabled") is True, info
           assert info.get("LSSupportsOpeningDocumentsInPlace") is True, info
           print("PASS: IPA version 1.2.0 (3)")

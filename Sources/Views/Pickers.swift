@@ -93,6 +93,70 @@ struct VideoFilePicker: UIViewControllerRepresentable {
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: items, applicationActivities: nil) }
+
+    final class Coordinator {
+        var scopedURLs: [URL] = []
+
+        func begin(_ items: [Any]) {
+            for case let url as URL in items {
+                if url.startAccessingSecurityScopedResource() {
+                    scopedURLs.append(url)
+                }
+            }
+        }
+
+        func end() {
+            scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() }
+            scopedURLs.removeAll()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        context.coordinator.begin(items)
+        return UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ vc: UIActivityViewController, coordinator: Coordinator) {
+        coordinator.end()
+    }
+}
+
+struct FolderPicker: UIViewControllerRepresentable {
+    var onPick: (URL) -> Void
+    var onCancel: () -> Void
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: FolderPicker
+
+        init(_ parent: FolderPicker) {
+            self.parent = parent
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let folder = urls.first else {
+                parent.onCancel()
+                return
+            }
+            parent.onPick(folder)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.onCancel()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
 }

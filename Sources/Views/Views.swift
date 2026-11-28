@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 private func T(_ k: String) -> Text { Text(Loc.t(k)) }
 
 enum RootSheet: Identifiable {
-    case settings, create(URL?), photos, files, share(URL)
+    case settings, create(URL?), photos, files, share(URL), outputFolder, outputName
     var id: String {
         switch self {
         case .settings: return "settings"
@@ -12,6 +12,9 @@ enum RootSheet: Identifiable {
         case .photos: return "photos"
         case .files: return "files"
         case .share(let u): return "share-" + u.path
+        case .pendingName(let item): return "pending-" + item.id
+        case .outputFolder: return "output-folder"
+        case .outputName: return "output-name"
         }
     }
 }
@@ -81,12 +84,32 @@ struct RootView: View {
             guard let n = n else { return }
             DispatchQueue.main.async { alert = .notice(n); store.notice = nil }
         }
+
+        .onReceive(job.$awaitingOutputName) { waiting in
+            DispatchQueue.main.async {
+                if waiting {
+                    sheet = .outputName
+                } else if let current = sheet, case .outputName = current {
+                    sheet = nil
+                }
+            }
+        }
+
+        .onAppear {
+            if store.outputFolderNeedsSelection {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    if sheet == nil && store.outputFolderNeedsSelection {
+                        sheet = .outputFolder
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private func sheetContent(_ item: RootSheet) -> some View {
         switch item {
         case .settings:
-            SettingsView().environmentObject(store)
+            SettingsView(onChooseOutputFolder: { sheet = .outputFolder }).environmentObject(store)
         case .create(let v):
             CreateView(job: job, initialVideo: v).environmentObject(store)
         case .photos:
@@ -107,7 +130,17 @@ struct RootView: View {
             VideoFilePicker(onPick: { urls in sheet = nil; DispatchQueue.main.async { store.importVideos(urls) } }, onCancel: { sheet = nil })
         case .share(let u):
             ShareSheet(items: [u])
-        }
+        case .outputFolder:
+            FolderPicker(
+                onPick: { url in
+                    sheet = nil
+                    DispatchQueue.main.async { store.setOutputFolder(url) }
+                },
+                onCancel: { sheet = nil }
+            )
+        case .outputName:
+            OutputNameView(job: job)
+                }
     }
 
     private var header: some View {
@@ -164,7 +197,7 @@ struct RootView: View {
 
     private var progressPanel: some View {
         Group {
-            if job.running || job.message != nil {
+            if job.running || job.message != nil || job.awaitingOutputName {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(job.running ? Loc.t(job.stageKey) : (store.isArabic ? "تعذر إنشاء الخلفية" : "Wallpaper creation failed"))
                         .font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
@@ -177,6 +210,16 @@ struct RootView: View {
                             }
                         }.frame(height: 9)
                         Text("\(job.percent)%").font(.caption).foregroundColor(.white.opacity(0.7))
+                    } else if job.awaitingOutputName {
+                        Button {
+                            sheet = .outputName
+                        } label: {
+                            Text(job.saving
+                                 ? (store.isArabic ? "جارٍ الحفظ..." : "Saving...")
+                                 : (store.isArabic ? "متابعة تسمية وحفظ الخلفية" : "Continue naming and saving"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                        }.disabled(job.saving)
                     } else if let message = job.message {
                         Text(message).font(.caption).foregroundColor(.red.opacity(0.9))
                     }
@@ -247,7 +290,7 @@ func infoRows(_ i: VideoInfo) -> [(String, String)] {
 // MARK: - Library
 
 enum LibrarySheet: Identifiable {
-    case photos, files, info(URL), share(URL)
+    case photos, files, info(URL), share(URL), pendingName(PendingWallpaper)
     var id: String {
         switch self {
         case .photos: return "photos"
@@ -272,9 +315,9 @@ struct LibraryView: View {
     var body: some View {
         Group {
             VStack(spacing: 0) {
-                Picker("", selection: $mode) { T("lib.videos").tag(0); T("lib.wallpapers").tag(1) }
+                Picker("", selection: $mode) { T("lib.videos").tag(0); T("lib.wallpapers").tag(1); T("lib.pending").tag(2) }
                     .pickerStyle(SegmentedPickerStyle()).padding([.horizontal, .top])
-                if mode == 0 { videosList } else { wallpapersList }
+                if mode == 0 { videosList } else if mode == 1 { wallpapersList } else { pendingList }
             }
             .navigationTitle(Loc.t("tab.library"))
             .toolbar {
@@ -367,6 +410,85 @@ struct LibraryView: View {
             }
         }
     }
+
+
+    private var pendingList: some View {
+
+        Group {
+
+            if store.pendingWallpapers.isEmpty {
+
+                VStack(spacing: 12) {
+
+                    Image(systemName: "clock.arrow.circlepath")
+
+                        .font(.system(size: 46)).foregroundColor(.secondary)
+
+                    T("lib.pending.empty").multilineTextAlignment(.center)
+
+                        .foregroundColor(.secondary)
+
+                }.padding().frame(maxHeight: .infinity)
+
+            } else {
+
+                List {
+
+                    ForEach(store.pendingWallpapers) { item in
+
+                        Button {
+
+                            sheet = .pendingName(item)
+
+                        } label: {
+
+                            HStack(spacing: 12) {
+
+                                Image(systemName: "sparkles.rectangle.stack")
+
+                                    .font(.title2).foregroundColor(.blue)
+
+                                VStack(alignment: .leading, spacing: 4) {
+
+                                    Text(item.proposedName.isEmpty
+
+                                         ? item.videoFilename : item.proposedName)
+
+                                        .lineLimit(1)
+
+                                    Text(item.videoFilename)
+
+                                        .font(.caption).foregroundColor(.secondary)
+
+                                        .lineLimit(1)
+
+                                    Text(item.createdAt, style: .date)
+
+                                        .font(.caption2).foregroundColor(.secondary)
+
+                                }
+
+                                Spacer()
+
+                                Image(systemName: "chevron.forward")
+
+                                    .font(.caption).foregroundColor(.secondary)
+
+                            }
+
+                        }.foregroundColor(.primary)
+
+                    }
+
+                }.listStyle(InsetGroupedListStyle())
+
+            }
+
+        }
+
+    }
+
+
 }
 
 struct VideoInfoSheet: View {
@@ -412,6 +534,15 @@ private final class BackgroundGuard {
 
 final class ConversionJob: ObservableObject {
     @Published var running = false
+    @Published var saving = false
+    @Published var awaitingOutputName = false
+    @Published var proposedOutputName = ""
+    private var pendingFile: URL?
+    private var pendingVideo: URL?
+    private var pendingReport: BuildReport?
+    private var pendingBegan: Date?
+    private var pendingStore: AppStore?
+    private var pendingQueueID: String?
     @Published var percent = 0
     @Published var stageKey = "stage.analyze"
     @Published var result: BuildReport?
@@ -423,12 +554,16 @@ final class ConversionJob: ObservableObject {
     func cancelRunning() { cancel.value = true }
 
     func start(video: URL, name: String, store: AppStore) {
-        guard !running else { return }                         // ignore double taps: no overlapping conversions
+        guard !running && !saving && !awaitingOutputName else { return }
+        guard !store.outputFolderNeedsSelection else {
+            message = Loc.t("settings.output.missing")
+            return
+        }                         // ignore double taps: no overlapping conversions
         guard let template = store.templateURL() else { message = Loc.t("create.template.missing"); return }
         guard VideoProbe.isSupported(video) else {
             message = EngineError.unsupportedFormat(video.pathExtension.lowercased()).localizedDescription; return
         }
-        let out = store.uniqueOutput(name.isEmpty ? video.deletingPathExtension().lastPathComponent : name)
+        let out = store.uniqueOutput("pending-" + UUID().uuidString)
         running = true; percent = 0; result = nil; resultURL = nil; message = nil
         stageKey = "stage.analyze"
         cancel = CancelFlag(); let flag = cancel
@@ -444,28 +579,19 @@ final class ConversionJob: ObservableObject {
                     last = p
                     DispatchQueue.main.async { self.percent = p; self.stageKey = key }
                 }
-                let delivery = store.deliver(out)
-                if let failure = delivery.message {
-                    try? FileManager.default.removeItem(at: out)
-                    store.logError("delivery failed for \(video.lastPathComponent): \(failure)")
-                    store.record(video: video, output: out, ok: false, report: nil,
-                                 elapsed: Date().timeIntervalSince(began))
-                    DispatchQueue.main.async {
-                        self.result = nil
-                        self.resultURL = nil
-                        self.message = failure
-                        self.running = false
-                        self.bg.end()
-                    }
-                    return
-                }
-
-                store.record(video: video, output: out, ok: true, report: r,
-                             elapsed: Date().timeIntervalSince(began))
                 DispatchQueue.main.async {
-                    self.result = r
-                    self.resultURL = delivery.shareURL
-                    self.message = nil
+                    self.pendingQueueID = store.enqueuePending(
+                        file: out, video: video, report: r,
+                        elapsed: Date().timeIntervalSince(began),
+                        proposedName: name
+                    )
+                    self.pendingFile = out
+                    self.pendingVideo = video
+                    self.pendingReport = r
+                    self.pendingBegan = began
+                    self.pendingStore = store
+                    self.proposedOutputName = name
+                    self.awaitingOutputName = true
                     self.running = false
                     self.bg.end()
                 }
@@ -482,6 +608,363 @@ final class ConversionJob: ObservableObject {
             }
         }
     }
+    func savePendingOutput(named requestedName: String) {
+        guard awaitingOutputName, !saving,
+              let file = pendingFile,
+              let video = pendingVideo,
+              let report = pendingReport,
+              let began = pendingBegan,
+              let store = pendingStore else { return }
+
+        saving = true
+        message = nil
+        bg.begin()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let delivery = store.deliver(
+                file,
+                named: requestedName,
+                fallbackName: video.deletingPathExtension().lastPathComponent
+            )
+            if let failure = delivery.message {
+                store.logError("named delivery failed for \(video.lastPathComponent): \(failure)")
+                DispatchQueue.main.async {
+                    self.message = failure
+                    self.saving = false
+                    self.bg.end()
+                }
+                return
+            }
+
+            var completedReport = report
+            completedReport.outputPath = delivery.shareURL.path
+
+            if let queueID = self.pendingQueueID {
+
+                store.removePending(queueID)
+
+            }
+
+            store.record(
+
+                video: video,
+
+                output: delivery.shareURL,
+
+                ok: true,
+
+                report: completedReport,
+
+                elapsed: Date().timeIntervalSince(began)
+
+            )
+            DispatchQueue.main.async {
+                self.result = completedReport
+                self.resultURL = delivery.shareURL
+                self.message = nil
+                self.pendingFile = nil
+                self.pendingVideo = nil
+                self.pendingReport = nil
+                self.pendingBegan = nil
+                self.pendingStore = nil
+                self.pendingQueueID = nil
+                self.awaitingOutputName = false
+                self.saving = false
+                self.bg.end()
+            }
+        }
+    }
+
+
+    func deferPendingOutput() {
+
+        guard !saving else { return }
+
+        pendingFile = nil
+
+        pendingVideo = nil
+
+        pendingReport = nil
+
+        pendingBegan = nil
+
+        pendingStore = nil
+
+        pendingQueueID = nil
+
+        awaitingOutputName = false
+
+        message = nil
+
+    }
+
+
+}
+
+struct OutputNameView: View {
+    @ObservedObject var job: ConversionJob
+    @Environment(\.presentationMode) private var presentation
+    @State private var name: String
+
+    init(job: ConversionJob) {
+        _job = ObservedObject(wrappedValue: job)
+        _name = State(initialValue: job.proposedOutputName)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text(Loc.t("settings.output.name"))) {
+                    TextField(
+         Loc.t("settings.output.name.placeholder"),
+
+                        text: $name
+
+                    )
+
+                    .disableAutocorrection(true)
+
+                    .disabled(job.saving)
+
+                }
+
+                if let message = job.message {
+
+                    Section {
+
+                        Text(message).foregroundColor(.red)
+
+                    }
+
+                }
+
+                Section {
+
+                    Button {
+
+                        job.savePendingOutput(named: name)
+
+                    } label: {
+
+                        HStack {
+
+                            Spacer()
+
+                            Text(job.saving
+
+                                 ? Loc.t("settings.output.saving")
+
+                                 : Loc.t("settings.output.save"))
+
+                            Spacer()
+
+                        }
+
+                    }
+
+                    .disabled(job.saving)
+
+                    Button {
+
+                        job.deferPendingOutput()
+
+                    } label: {
+
+                        HStack {
+
+                            Spacer()
+
+                            Text(Loc.t("settings.output.later"))
+
+                            Spacer()
+
+                        }
+
+                    }
+
+                    .disabled(job.saving)
+
+                }
+
+            }
+
+            .navigationTitle(Loc.t("settings.output.name.title"))
+
+            .toolbar {
+
+                ToolbarItem(placement: .navigationBarLeading) {
+
+                    Button(Loc.t("common.close")) {
+
+                        job.deferPendingOutput()
+
+                        presentation.wrappedValue.dismiss()
+
+                    }.disabled(job.saving)
+
+                }
+
+            }
+
+        }
+
+        .navigationViewStyle(StackNavigationViewStyle())
+
+        .lockDismiss(job.saving)
+
+    }
+
+}
+
+
+
+struct PendingOutputNameView: View {
+
+    @EnvironmentObject var store: AppStore
+
+    @Environment(\.presentationMode) private var presentation
+
+    let item: PendingWallpaper
+
+    @State private var name: String
+
+    @State private var saving = false
+
+    @State private var message: String?
+
+    init(item: PendingWallpaper) {
+
+        self.item = item
+
+        _name = State(initialValue: item.proposedName)
+
+    }
+
+    var body: some View {
+
+        NavigationView {
+
+            Form {
+
+                Section(header: Text(Loc.t("settings.output.name"))) {
+
+                    TextField(Loc.t("settings.output.name.placeholder"), text: $name)
+
+                        .disableAutocorrection(true)
+
+                        .disabled(saving)
+
+                }
+
+                if let message = message {
+
+                    Section { Text(message).foregroundColor(.red) }
+
+                }
+
+                Section {
+
+                    Button {
+
+                        store.updatePendingName(item.id, name: name)
+
+                        saving = true
+
+                        message = nil
+
+                        DispatchQueue.global(qos: .userInitiated).async {
+
+                            let source = store.pendingFile(item)
+
+                            let video = store.pendingVideo(item)
+
+                            let delivery = store.deliver(
+
+                                source, named: name,
+
+                                fallbackName: item.videoFilename
+
+                                    .replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
+
+                            )
+
+                            if let failure = delivery.message {
+
+                                DispatchQueue.main.async {
+
+                                    message = failure
+
+                                    saving = false
+
+                                }
+
+                                return
+
+                            }
+
+                            var report = item.report
+
+                            report.outputPath = delivery.shareURL.path
+
+                            store.record(video: video, output: delivery.shareURL,
+
+                                         ok: true, report: report, elapsed: item.elapsed)
+
+                            store.removePending(item.id)
+
+                            DispatchQueue.main.async {
+
+                                saving = false
+
+                                presentation.wrappedValue.dismiss()
+
+                            }
+
+                        }
+
+                    } label: {
+
+                        HStack {
+
+                            Spacer()
+
+                            Text(saving ? Loc.t("settings.output.saving")
+
+                                        : Loc.t("settings.output.save"))
+
+                            Spacer()
+
+                        }
+
+                    }.disabled(saving)
+
+                }
+
+            }
+
+            .navigationTitle(Loc.t("settings.output.pending.title"))
+
+            .toolbar {
+
+                ToolbarItem(placement: .navigationBarLeading) {
+
+                    Button(Loc.t("common.close")) {
+
+                        presentation.wrappedValue.dismiss()
+
+                    }.disabled(saving)
+
+                }
+
+            }
+
+        }
+
+        .navigationViewStyle(StackNavigationViewStyle())
+
+        .lockDismiss(saving)
+
+    }
+
 }
 
 struct CreateView: View {
@@ -614,6 +1097,7 @@ struct ReportsView: View {
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.presentationMode) private var presentation
+    var onChooseOutputFolder: (() -> Void)? = nil
 
     var body: some View {
         NavigationView {
@@ -630,8 +1114,12 @@ struct SettingsView: View {
                     NavigationLink(destination: ReportsView()) { T("settings.reports") }
                 }
                 Section(header: T("settings.output")) {
-                    Text(Loc.t("settings.output.default")).foregroundColor(.secondary)
+                    Text(store.outputFolderName ?? Loc.t("settings.output.default"))
+                        .foregroundColor(.secondary)
                     T("settings.output.hint")
+                    Button(action: { onChooseOutputFolder?() }) {
+                        T("settings.output.choose")
+                    }
                 }
                 Section(header: T("settings.errors")) {
                     NavigationLink(destination: ErrorLogView()) { T("settings.errors") }

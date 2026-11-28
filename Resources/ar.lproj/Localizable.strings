@@ -23,3 +23,16 @@
 "deliver.err.save"="تعذّر التحقق من ملف الخلفية المحفوظ داخل التطبيق.";
 
 "storage.err.create"="تعذّر إنشاء مجلد الحفظ داخل التطبيق.";
+
+"settings.output.choose" = "اختيار مجلد الحفظ";
+"settings.output.missing" = "يجب اختيار مجلد حفظ قبل إنشاء الخلفيات.";
+"settings.output.name"="اسم الخلفية";
+"settings.output.name.placeholder"="اكتب اسم الخلفية";
+"settings.output.saving"="جارٍ الحفظ...";
+"settings.output.save"="حفظ الخلفية";
+"settings.output.name.title"="تسمية الخلفية";
+
+"lib.pending"="بانتظار الحفظ";
+"lib.pending.empty"="لا توجد خلفيات بانتظار الحفظ";
+"settings.output.later"="لاحقاً";
+"settings.output.pending.title"="إكمال حفظ الخلفية";

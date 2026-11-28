@@ -31,6 +31,33 @@ struct OutputFile: Identifiable, Equatable {
     var id: String { url.path }
 }
 
+
+struct PendingWallpaper: Codable, Identifiable {
+    var id: String
+    var stagingFilename: String
+    var videoFilename: String
+    var proposedName: String
+    var createdAt: Date
+    var elapsed: Double
+    var outputPath: String
+    var videoPath: String
+    var videoWidth: Int
+    var videoHeight: Int
+    var fps: String
+    var duration: String
+    var frames: Int
+    var refs: Int
+    var missing: Int
+    var zipOK: Bool
+
+    var report: BuildReport {
+        BuildReport(outputPath: outputPath, videoPath: videoPath,
+                    videoWidth: videoWidth, videoHeight: videoHeight,
+                    fps: fps, duration: duration, frames: frames,
+                    refs: refs, missing: missing, zipOK: zipOK, timings: [])
+    }
+}
+
 struct Notice: Identifiable {
     let id = UUID()
     let message: String
@@ -42,7 +69,7 @@ struct ImportSummary {
 }
 
 /// Result of copying a finished wallpaper to the user's chosen folder.
-/// `shareURL` is ALWAYS the internal copy (it is never lost, and sharing it needs no folder permission).
+/// `shareURL` is the verified file URL; on success it points to the chosen external folder.
 struct DeliveryResult {
     var shareURL: URL
     var errorKey: String?
@@ -75,6 +102,11 @@ final class AppStore: ObservableObject {
     let reportsURL: URL
     let errorsURL: URL
     private let ud: UserDefaults
+    private static let outputBookmarkKey = "mj.outputFolderBookmark"
+    private var pendingURL: URL { libraryDir.deletingLastPathComponent().appendingPathComponent("MJ-Pending.json") }
+    @Published private(set) var pendingWallpapers: [PendingWallpaper] = []
+    @Published private(set) var outputFolderName: String?
+    @Published private(set) var outputFolderNeedsSelection = true
 
     // All heavy file work is serialised here, never on the main thread.
     private let ioQueue = DispatchQueue(label: "mj.wallpaper.io", qos: .userInitiated)
@@ -101,6 +133,7 @@ final class AppStore: ObservableObject {
         language = defaults.string(forKey: "lang") ?? "system"
         appearance = defaults.string(forKey: "appearance") ?? "system"
         Loc.lang = language
+        refreshOutputFolderState()
         do {
             for d in [libraryDir, outputDir] {
                 try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
@@ -111,7 +144,138 @@ final class AppStore: ObservableObject {
         }
         trimErrorLog()
         cleanTemporaryFiles()
+        loadPendingWallpapers()
         reload()
+    }
+
+
+    func enqueuePending(file: URL, video: URL, report: BuildReport,
+                        elapsed: Double, proposedName: String) -> String? {
+        let source = file.standardizedFileURL
+        guard source.deletingLastPathComponent() == outputDir.standardizedFileURL,
+              FileManager.default.fileExists(atPath: source.path),
+              ((try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.intValue ?? 0) > 0 else {
+            logError("queue rejected invalid staging file")
+            return nil
+        }
+        let item = PendingWallpaper(
+            id: UUID().uuidString,
+            stagingFilename: file.lastPathComponent,
+            videoFilename: video.lastPathComponent,
+            proposedName: proposedName,
+            createdAt: Date(),
+            elapsed: elapsed,
+            outputPath: report.outputPath,
+            videoPath: report.videoPath,
+            videoWidth: report.videoWidth,
+            videoHeight: report.videoHeight,
+            fps: report.fps,
+            duration: report.duration,
+            frames: report.frames,
+            refs: report.refs,
+            missing: report.missing,
+            zipOK: report.zipOK
+        )
+        var items = pendingWallpapers
+        items.insert(item, at: 0)
+        savePendingWallpapers(items)
+        return item.id
+    }
+
+    func updatePendingName(_ id: String, name: String) {
+        var items = pendingWallpapers
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].proposedName = name
+        savePendingWallpapers(items)
+    }
+
+    func removePending(_ id: String) {
+        savePendingWallpapers(pendingWallpapers.filter { $0.id != id })
+    }
+
+    func pendingFile(_ item: PendingWallpaper) -> URL {
+        outputDir.appendingPathComponent(item.stagingFilename)
+    }
+
+    func pendingVideo(_ item: PendingWallpaper) -> URL {
+        libraryDir.appendingPathComponent(item.videoFilename)
+    }
+
+    private func loadPendingWallpapers() {
+        guard let data = try? Data(contentsOf: pendingURL),
+              let items = try? JSONDecoder().decode([PendingWallpaper].self, from: data) else {
+            pendingWallpapers = []
+            return
+        }
+        let valid = items.filter {
+            FileManager.default.fileExists(atPath: pendingFile($0).path)
+        }
+        pendingWallpapers = valid
+        if valid.count != items.count {
+            savePendingWallpapers(valid)
+        }
+    }
+
+    private func savePendingWallpapers(_ items: [PendingWallpaper]) {
+        do {
+            let data = try JSONEncoder().encode(items)
+            try data.write(to: pendingURL, options: .atomic)
+            DispatchQueue.main.async {
+               self.pendingWallpapers = items
+
+            }
+
+        } catch {
+
+            logError("pending queue persistence failed: \(error)")
+
+            DispatchQueue.main.async {
+
+                self.notice = Notice(message: "تعذّر حفظ قائمة الخلفيات المنتظرة")
+
+            }
+
+        }
+
+    }
+
+    private func resolveOutputFolder() -> URL? {
+        guard let data = ud.data(forKey: Self.outputBookmarkKey) else { return nil }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        if stale, let renewed = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            ud.set(renewed, forKey: Self.outputBookmarkKey)
+        }
+        return url
+    }
+
+    private func refreshOutputFolderState() {
+        let folder = resolveOutputFolder()
+        outputFolderName = folder?.lastPathComponent
+        outputFolderNeedsSelection = folder == nil
+    }
+
+    func setOutputFolder(_ url: URL) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard access else {
+            notice = Notice(message: Loc.t("deliver.err.save") + "\\nFolder permission unavailable")
+            return
+        }
+        do {
+            let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+            let probe = url.appendingPathComponent(".mj-wallpaper-access-test")
+            try Data("MJ".utf8).write(to: probe, options: .atomic)
+            try FileManager.default.removeItem(at: probe)
+            ud.set(bookmark, forKey: Self.outputBookmarkKey)
+            outputFolderName = url.lastPathComponent
+            outputFolderNeedsSelection = false
+            logError("output folder selected: \\(url.lastPathComponent)")
+            reload()
+        } catch {
+            logError("output folder selection failed: \\(error)")
+            notice = Notice(message: Loc.t("deliver.err.save") + "\\n" + error.localizedDescription)
+        }
     }
 
     var colorScheme: ColorScheme? { appearance == "light" ? .light : appearance == "dark" ? .dark : nil }
@@ -132,17 +296,30 @@ final class AppStore: ObservableObject {
                 if let i = try? VideoProbe.info(url: v) { infos[v.path] = i; cache[v.path] = (stamp, i) }
             }
             self.infoCache = cache
-            let outs: [OutputFile] = self.list(self.outputDir)
-                .filter { $0.pathExtension.lowercased() == "tendies" }
-                .map { (u: URL) -> OutputFile in
-                    let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                    return OutputFile(url: u, size: Int64(v?.fileSize ?? 0), date: v?.contentModificationDate ?? .distantPast)
+            let folder = self.resolveOutputFolder()
+            var folderUnavailable = folder == nil
+            var outs: [OutputFile] = []
+            if let folder = folder {
+                let access = folder.startAccessingSecurityScopedResource()
+                if access {
+                    outs = self.list(folder)
+                        .filter { $0.pathExtension.lowercased() == "tendies" }
+                        .map { (u: URL) -> OutputFile in
+                            let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                            return OutputFile(url: u, size: Int64(v?.fileSize ?? 0), date: v?.contentModificationDate ?? .distantPast)
+                        }
+                        .sorted { $0.date > $1.date }
+                    folder.stopAccessingSecurityScopedResource()
+                } else {
+                    folderUnavailable = true
                 }
-                .sorted { $0.date > $1.date }
+            }
             let hist = Array(self.readJSONL(self.historyURL, HistoryRecord.self).reversed())
             let reps = Array(self.readJSONL(self.reportsURL, ReportRecord.self).reversed())
             DispatchQueue.main.async {
                 self.videos = vids; self.infos = infos; self.outputs = outs
+                self.outputFolderNeedsSelection = folderUnavailable
+                self.outputFolderName = folderUnavailable ? nil : folder?.lastPathComponent
                 self.history = hist; self.reports = reps
                 completion?()
             }
@@ -230,7 +407,22 @@ final class AppStore: ObservableObject {
 
     func delete(_ u: URL) {
         ioQueue.async {
-            try? FileManager.default.removeItem(at: u)
+            if let folder = self.resolveOutputFolder(),
+               u.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL {
+                let access = folder.startAccessingSecurityScopedResource()
+                guard access else {
+                    DispatchQueue.main.async {
+                        self.outputFolderNeedsSelection = true
+                        self.notice = Notice(message: Loc.t("deliver.err.save"))
+                    }
+                    return
+                }
+                defer { folder.stopAccessingSecurityScopedResource() }
+                do { try FileManager.default.removeItem(at: u) }
+                catch { self.logError("external output delete failed: \\(error)") }
+            } else {
+                try? FileManager.default.removeItem(at: u)
+            }
             self.reload()
         }
     }
@@ -238,32 +430,64 @@ final class AppStore: ObservableObject {
 
     func templateURL() -> URL? { Bundle.main.url(forResource: "Video-B-anim", withExtension: "tendies") }
 
-    // MARK: internal output delivery
+    // MARK: external output delivery
 
-    func deliver(_ file: URL) -> DeliveryResult {
-        let result = DeliveryResult(shareURL: file)
-        let expectedDirectory = outputDir.standardizedFileURL
-        let actualDirectory = file.deletingLastPathComponent().standardizedFileURL
-
-        guard actualDirectory == expectedDirectory else {
-            logError("deliver: rejected file outside internal output directory")
-            var failed = result
-            failed.errorKey = "deliver.err.save"
-            failed.errorDetail = "unexpected output location"
-            return failed
+    func deliver(_ file: URL, named requestedName: String, fallbackName: String) -> DeliveryResult {
+        func failure(_ detail: String) -> DeliveryResult {
+            DeliveryResult(shareURL: file, errorKey: "deliver.err.save", errorDetail: detail)
         }
 
-        let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        guard FileManager.default.fileExists(atPath: file.path), size > 0 else {
-            logError("deliver: output missing or empty: \(file.path)")
-            var failed = result
-            failed.errorKey = "deliver.err.save"
-            failed.errorDetail = "output file missing or empty"
-            return failed
+        guard file.deletingLastPathComponent().standardizedFileURL == outputDir.standardizedFileURL else {
+            logError("deliver rejected unexpected staging path")
+            return failure("unexpected staging location")
+        }
+        let sourceSize = ((try? FileManager.default.attributesOfItem(atPath: file.path))[.size] as? NSNumber)?.int64Value ?? 0
+        guard FileManager.default.fileExists(atPath: file.path), sourceSize > 0 else {
+            logError("deliver source missing or empty: \(file.path)")
+            return failure("staging file missing or empty")
+        }
+        guard let folder = resolveOutputFolder() else {
+            DispatchQueue.main.async { self.outputFolderNeedsSelection = true }
+            return failure("No accessible output folder is selected")
+        }
+        let access = folder.startAccessingSecurityScopedResource()
+        guard access else {
+            DispatchQueue.main.async { self.outputFolderNeedsSelection = true }
+            return failure("Output folder permission is unavailable")
+        }
+        defer { folder.stopAccessingSecurityScopedResource() }
+
+        let base = AppStore.cleanName(requestedName, fallback: fallbackName)
+        let destination = uniqueURL(in: folder, base: base, ext: "tendies")
+        var coordinationError: NSError?
+        var copyError: Error?
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            readingItemAt: file, options: [],
+            writingItemAt: destination, options: [],
+            error: &coordinationError
+        ) { sourceURL, destinationURL in
+            do { try FileManager.default.copyItem(at: sourceURL, to: destinationURL) }
+            catch { copyError = error }
+        }
+        if let error = coordinationError ?? copyError {
+            logError("external delivery copy failed: \(error)")
+            return failure(error.localizedDescription)
         }
 
-        logError("deliver: verified internal file \(file.lastPathComponent), \(size) bytes")
-        return result
+        let destinationSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))[.size] as? NSNumber)?.int64Value ?? 0
+        guard FileManager.default.fileExists(atPath: destination.path), destinationSize == sourceSize, destinationSize > 0 else {
+            try? FileManager.default.removeItem(at: destination)
+            logError("external delivery verification failed: \(destination.path)")
+            return failure("External file verification failed")
+        }
+        do { try FileManager.default.removeItem(at: file) }
+        catch {
+            try? FileManager.default.removeItem(at: destination)
+            logError("staging cleanup failed after delivery: \(error)")
+            return failure("Could not finalize external delivery")
+        }
+        logError("external delivery verified: \(destination.lastPathComponent), \(destinationSize) bytes")
+        return DeliveryResult(shareURL: destination)
     }
 
     // MARK: naming

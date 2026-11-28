@@ -23,3 +23,16 @@
 "deliver.err.save"="Could not verify the wallpaper saved inside the app.";
 
 "storage.err.create"="Could not create the app's wallpaper storage folder.";
+
+"settings.output.choose" = "Choose output folder";
+"settings.output.missing" = "Choose an output folder before creating wallpapers.";
+"settings.output.name"="Wallpaper name";
+"settings.output.name.placeholder"="Enter wallpaper name";
+"settings.output.saving"="Saving...";
+"settings.output.save"="Save wallpaper";
+"settings.output.name.title"="Name your wallpaper";
+
+"lib.pending"="Pending";
+"lib.pending.empty"="No wallpapers waiting to be saved";
+"settings.output.later"="Later";
+"settings.output.pending.title"="Complete wallpaper save";
