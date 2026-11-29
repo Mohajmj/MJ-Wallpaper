@@ -1,0 +1,74 @@
+
+name: Build MJ-Wallpaper 1.2.2
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  APP_VERSION: "1.2.2"
+  APP_BUILD: "5"
+  IPA_NAME: MJ-Wallpaper-1.2.2.ipa
+
+jobs:
+  ipa:
+    name: Build unsigned IPA
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout merged project
+        uses: actions/checkout@v4
+
+      - name: Verify merged project files
+        run: |
+          test -f project.yml
+          test -f Sources/Engine/TendiesBuilder.swift
+          test -f Resources/Video-B-anim.tendies
+          test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
+          test -f Sources/Engine/ThumbnailService.swift
+          grep -q 'MARKETING_VERSION: "1.2.2"' project.yml
+          grep -q 'CURRENT_PROJECT_VERSION: "5"' project.yml
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned IPA
+        run: bash tools/build_ipa.sh
+
+      - name: Verify IPA
+        run: |
+          test -s "$IPA_NAME"
+          unzip -t "$IPA_NAME"
+          unzip -l "$IPA_NAME" | grep 'Payload/MJWallpaper.app/MJWallpaper'
+          unzip -l "$IPA_NAME" | grep 'Payload/MJWallpaper.app/Info.plist'
+          unzip -l "$IPA_NAME" | grep 'Payload/MJWallpaper.app/Video-B-anim.tendies'
+
+      - name: Verify app version and Files access
+        run: |
+          python3 - <<'PYVERIFY'
+          import os, zipfile, plistlib
+          with zipfile.ZipFile(os.environ["IPA_NAME"]) as z:
+              names = [n for n in z.namelist() if n.startswith("Payload/") and n.endswith("/Info.plist")]
+              assert len(names) == 1, names
+              info = plistlib.loads(z.read(names[0]))
+          assert info.get("CFBundleShortVersionString") == os.environ["APP_VERSION"], info
+          assert str(info.get("CFBundleVersion")) == os.environ["APP_BUILD"], info
+          assert info.get("UIFileSharingEnabled") is True, info
+          assert info.get("LSSupportsOpeningDocumentsInPlace") is True, info
+          print("PASS: IPA version 1.2.2 (5)")
+          print("PASS: Files sharing enabled")
+          print("PASS: Open documents in place enabled")
+          PYVERIFY
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MJ-Wallpaper-1.2.2-unsigned-IPA
+          path: ${{ env.IPA_NAME }}
+          if-no-files-found: error

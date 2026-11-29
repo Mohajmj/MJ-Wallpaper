@@ -1,0 +1,11 @@
+build/
+Payload/
+*.ipa
+*.xcodeproj
+Info.plist
+.DS_Store
+__pycache__/
+
+# Local-only backups and audit results
+Backups/
+نتيجة/
