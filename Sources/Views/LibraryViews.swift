@@ -8,6 +8,8 @@ struct LibraryView: View {
     var onClose: () -> Void
     var embedded: Bool = false
     var embeddedTab: Binding<Int>? = nil
+    var onRequestSave: ((PendingWallpaper) -> Void)? = nil
+    var onRequestDetails: ((OutputFile) -> Void)? = nil
 
     @State private var tab: Int
     @State private var shareURL: URL?
@@ -15,11 +17,13 @@ struct LibraryView: View {
     @State private var namingItem: PendingWallpaper?
     @State private var alert: LibraryAlert?
 
-    init(initialTab: Int = 0, onClose: @escaping () -> Void, embedded: Bool = false, embeddedTab: Binding<Int>? = nil) {
+    init(initialTab: Int = 0, onClose: @escaping () -> Void, embedded: Bool = false, embeddedTab: Binding<Int>? = nil, onRequestSave: ((PendingWallpaper) -> Void)? = nil, onRequestDetails: ((OutputFile) -> Void)? = nil) {
         self.initialTab = initialTab == 1 ? 1 : 0
         self.onClose = onClose
         self.embedded = embedded
         self.embeddedTab = embeddedTab
+        self.onRequestSave = onRequestSave
+        self.onRequestDetails = onRequestDetails
         _tab = State(initialValue: initialTab == 1 ? 1 : 0)
     }
 
@@ -157,7 +161,7 @@ struct LibraryView: View {
             Button { shareURL = o.url } label: {
                 Image(systemName: "square.and.arrow.up").font(.system(size: 15)).foregroundColor(MJ.text(0.85)).frame(width: 34, height: 40)
             }.buttonStyle(BorderlessButtonStyle())
-            Button { withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = o } } label: {
+            Button { requestDetails(o) } label: {
                 Image(systemName: "info.circle").font(.system(size: 17)).foregroundColor(MJ.blue).frame(width: 34, height: 40)
             }.buttonStyle(BorderlessButtonStyle())
         }
@@ -165,7 +169,6 @@ struct LibraryView: View {
         .mjCard(radius: 18, fill: 0.055)
         .contextMenu {
             Button { shareURL = o.url } label: { Label(Loc.t("common.share"), systemImage: "square.and.arrow.up") }
-            Button { withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = o } } label: { Label(Loc.t("details.title"), systemImage: "info.circle") }
             Button { alert = .output(o) } label: { Label(Loc.t("common.delete"), systemImage: "trash") }
         }
     }
@@ -190,6 +193,26 @@ struct LibraryView: View {
         }
     }
 
+    private func requestSave(_ item: PendingWallpaper) {
+        withAnimation(.easeInOut(duration: 0.25)) {
+            if let onRequestSave {
+                onRequestSave(item)
+            } else {
+                namingItem = item
+            }
+        }
+    }
+
+    private func requestDetails(_ output: OutputFile) {
+        withAnimation(.easeInOut(duration: 0.22)) {
+            if let onRequestDetails {
+                onRequestDetails(output)
+            } else {
+                detailsOutput = output
+            }
+        }
+    }
+
     private func pendingRow(_ item: PendingWallpaper) -> some View {
         let original = (item.videoFilename as NSString).deletingPathExtension
         let title = item.proposedName.isEmpty ? original : item.proposedName
@@ -203,7 +226,7 @@ struct LibraryView: View {
                 }.foregroundColor(MJ.violet.opacity(0.95))
             }
             Spacer(minLength: 4)
-            Button { withAnimation(.easeInOut(duration: 0.25)) { namingItem = item } } label: {
+            Button { requestSave(item) } label: {
                 L("lib.pending.save").font(.system(size: 12, weight: .bold)).foregroundColor(MJ.text())
                     .padding(.horizontal, 14).frame(height: 34).background(MJ.accent).clipShape(Capsule())
             }.buttonStyle(BorderlessButtonStyle())
@@ -211,7 +234,7 @@ struct LibraryView: View {
         .padding(.horizontal, 12).frame(height: 68)
         .mjCard(radius: 18, fill: 0.055)
         .contextMenu {
-            Button { withAnimation(.easeInOut(duration: 0.25)) { namingItem = item } } label: { Label(Loc.t("lib.pending.save"), systemImage: "square.and.arrow.down") }
+            Button { requestSave(item) } label: { Label(Loc.t("lib.pending.save"), systemImage: "square.and.arrow.down") }
             Button { alert = .pending(item) } label: { Label(Loc.t("lib.pending.discard"), systemImage: "trash") }
         }
     }

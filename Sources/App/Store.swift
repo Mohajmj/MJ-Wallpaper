@@ -808,7 +808,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    var colorScheme: ColorScheme? { appearance == "dark" ? .dark : .light }
+    var colorScheme: ColorScheme? {
+        switch appearance {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
+    }
     var isArabic: Bool { language == "ar" || (language == "system" && (Locale.preferredLanguages.first ?? "").hasPrefix("ar")) }
 
     // MARK: library
@@ -937,10 +943,28 @@ final class AppStore: ObservableObject {
 
     func delete(_ u: URL) {
         ioQueue.async {
-            guard u.pathExtension.lowercased() == "tendies",
-                  let folder = self.resolveOutputFolder(),
-                  u.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
-                self.logError("external output delete rejected: invalid path")
+            guard u.pathExtension.lowercased() == "tendies" else {
+                self.logError("external output delete rejected: invalid extension")
+                DispatchQueue.main.async {
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+                }
+                return
+            }
+
+            guard let folder = self.resolveOutputFolder() else {
+                self.logError("external output delete rejected: output folder unavailable")
+                DispatchQueue.main.async {
+                    self.outputFolderNeedsSelection = true
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+                }
+                return
+            }
+
+            guard u.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
+                self.logError("external output delete rejected: path is outside selected folder")
+                DispatchQueue.main.async {
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+                }
                 return
             }
 
@@ -955,7 +979,11 @@ final class AppStore: ObservableObject {
 
             let fm = FileManager.default
             guard fm.fileExists(atPath: u.path) else {
-                self.logError("external output delete skipped: file missing")
+                self.logError("external output delete skipped: file missing at \(u.path)")
+                DispatchQueue.main.async {
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+                    self.reload()
+                }
                 return
             }
 
@@ -987,9 +1015,35 @@ final class AppStore: ObservableObject {
             }
 
             do {
-                try fm.removeItem(at: u)
+                // File Provider locations require coordinated deletion.
+                var coordinationError: NSError?
+                var removalError: Error?
+
+                NSFileCoordinator(filePresenter: nil).coordinate(
+                    writingItemAt: u,
+                    options: .forDeleting,
+                    error: &coordinationError
+                ) { coordinatedURL in
+                    do {
+                        try fm.removeItem(at: coordinatedURL)
+                    } catch {
+                        removalError = error
+                    }
+                }
+
+                if let error = coordinationError {
+                    throw error
+                }
+                if let error = removalError {
+                    throw error
+                }
+
                 guard !fm.fileExists(atPath: u.path) else {
-                    throw NSError(domain: "MJWallpaper.Delete", code: 1)
+                    throw NSError(
+                        domain: "MJWallpaper.Delete",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "File still exists after coordinated deletion"]
+                    )
                 }
             } catch {
                 self.logError("external output delete failed: \(error)")

@@ -12,8 +12,15 @@ extension Loc {
 // MARK: - Palette (identity colours are unchanged from 1.1/1.2)
 
 enum MJ {
+    // Updated from SwiftUI's effective system color scheme by RootView.
+    static var systemIsNight = false
+
     static var isNight: Bool {
-        UserDefaults.standard.string(forKey: "appearance") == "dark"
+        switch UserDefaults.standard.string(forKey: "appearance") ?? "system" {
+        case "dark": return true
+        case "light": return false
+        default: return systemIsNight
+        }
     }
 
     // Day mode preserves the original 1.2.2 palette exactly.

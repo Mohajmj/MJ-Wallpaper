@@ -31,10 +31,12 @@ private struct CreateButtonPositionKey: PreferenceKey {
 
 struct RootView: View {
     @EnvironmentObject var store: AppStore
+    @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var job = ConversionJob()        // lives here so a running conversion is never lost
     @State private var sheet: RootSheet?
     @State private var noticeMessage: Notice?
     @State private var libraryTab = 0
+    @State private var detailsOutput: OutputFile?
     @State private var compactCreateVisible = false
     @State private var showSourceChooser = false
     @Namespace private var createButtonNamespace
@@ -59,7 +61,20 @@ struct RootView: View {
                         actions
                         statusPanel
                         Section {
-                            LibraryView(initialTab: 0, onClose: {}, embedded: true, embeddedTab: $libraryTab)
+                            LibraryView(
+                                initialTab: 0,
+                                onClose: {},
+                                embedded: true,
+                                embeddedTab: $libraryTab,
+                                onRequestSave: { item in
+                                    withAnimation(.easeInOut(duration: 0.25)) {
+                                        job.namingID = item.id
+                                    }
+                                },
+                                onRequestDetails: { output in
+                                    detailsOutput = output
+                                }
+                            )
                         } header: {
                             MJSegmented(items: [
                                 .init(id: 0, title: Loc.t("home.wallpapers"), badge: store.outputs.count),
@@ -81,6 +96,10 @@ struct RootView: View {
 
             .coordinateSpace(name: "homeScroll")
             .onPreferenceChange(CreateButtonPositionKey.self) { position in
+                // LazyVStack may remove the original button when it scrolls far off-screen.
+                // Ignore the PreferenceKey default instead of hiding the compact header button.
+                guard position != CreateButtonPositionKey.defaultValue else { return }
+
                 let threshold: CGFloat = compactCreateVisible ? 84 : 58
                 let shouldCompact = position < threshold
                 if shouldCompact != compactCreateVisible {
@@ -90,6 +109,34 @@ struct RootView: View {
                 }
             }
             if showSourceChooser { sourceChooser.zIndex(9) }
+            if let output = detailsOutput {
+                MJOverlay(dismiss: {
+                    withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = nil }
+
+                }) {
+
+                    DetailsCard(
+
+                        output: output,
+
+                        thumbnail: store.meta(for: output)?.thumbnailFilename,
+
+                        onClose: {
+
+                            withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = nil }
+
+                        }
+
+                    )
+
+                    .environmentObject(store)
+
+                }
+
+                .zIndex(9.5)
+
+            }
+
             if let item = namingItem {
                 MJOverlay {
                     NamingCard(item: item,
@@ -121,7 +168,11 @@ struct RootView: View {
                 DispatchQueue.main.async { if job.namingID == id { job.namingID = nil } }
             }
         }
+        .onChange(of: systemColorScheme) { newValue in
+            MJ.systemIsNight = newValue == .dark
+        }
         .onAppear {
+            MJ.systemIsNight = systemColorScheme == .dark
             if store.outputFolderNeedsSelection {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     if sheet == nil && store.outputFolderNeedsSelection { sheet = .outputFolder }

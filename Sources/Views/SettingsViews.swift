@@ -255,16 +255,20 @@ struct SettingsView: View {
             }
 
             MJSegmented(items: [
-                .init(id: 0, title: Loc.t("theme.day")),
-
-                .init(id: 1, title: Loc.t("theme.night"))
-
+                .init(id: 0, title: "Light"),
+                .init(id: 1, title: "Dark"),
+                .init(id: 2, title: "System")
             ], selection: Binding(
-
-                get: { store.appearance == "dark" ? 1 : 0 },
-
-                set: { store.appearance = $0 == 1 ? "dark" : "light" }
-
+                get: {
+                    switch store.appearance {
+                    case "light": return 0
+                    case "dark": return 1
+                    default: return 2
+                    }
+                },
+                set: {
+                    store.appearance = [0: "light", 1: "dark", 2: "system"][$0] ?? "system"
+                }
             ))
 
         }
