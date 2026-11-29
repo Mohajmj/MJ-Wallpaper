@@ -15,6 +15,18 @@ enum RootSheet: Identifiable {
     }
 }
 
+enum RootAlert: Identifiable {
+    case notice(Notice)
+    case library(LibraryAlert)
+
+    var id: String {
+        switch self {
+        case .notice(let notice): return "notice-" + notice.id.uuidString
+        case .library(let alert): return "library-" + alert.id
+        }
+    }
+}
+
 extension View {
     /// Blocks swipe-to-dismiss while work is running (iOS 15+); explicit buttons are disabled on every version.
     @ViewBuilder func lockDismiss(_ locked: Bool) -> some View {
@@ -24,20 +36,18 @@ extension View {
 
 // MARK: - Home
 
-private struct CreateButtonPositionKey: PreferenceKey {
-    static var defaultValue: CGFloat = 1000
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 struct RootView: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.colorScheme) private var systemColorScheme
     @StateObject private var job = ConversionJob()        // lives here so a running conversion is never lost
     @State private var sheet: RootSheet?
-    @State private var noticeMessage: Notice?
+    @State private var rootAlert: RootAlert?
     @State private var libraryTab = 0
     @State private var detailsOutput: OutputFile?
     @State private var compactCreateVisible = false
+    @State private var createButtonInitialY: CGFloat? = nil
+    @State private var currentScrollOffset: CGFloat = 0
+    @State private var createButtonInitialScrollOffset: CGFloat = 0
     @State private var showSourceChooser = false
     @State private var themeRefresh = false
     @Namespace private var createButtonNamespace
@@ -75,6 +85,9 @@ struct RootView: View {
                                 },
                                 onRequestDetails: { output in
                                     detailsOutput = output
+                                },
+                                onRequestDelete: { item in
+                                    rootAlert = .library(item)
                                 }
                             )
                         } header: {
@@ -94,22 +107,23 @@ struct RootView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 30)
                 }
-            }
-
-            .coordinateSpace(name: "homeScroll")
-            .onPreferenceChange(CreateButtonPositionKey.self) { position in
-                // LazyVStack may remove the original button when it scrolls far off-screen.
-                // Ignore the PreferenceKey default instead of hiding the compact header button.
-                guard position != CreateButtonPositionKey.defaultValue else { return }
-
-                let threshold: CGFloat = compactCreateVisible ? 84 : 58
-                let shouldCompact = position < threshold
-                if shouldCompact != compactCreateVisible {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
-                        compactCreateVisible = shouldCompact
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.contentOffset.y
+                } action: { _, offset in
+                    currentScrollOffset = offset
+                    guard let initialY = createButtonInitialY else { return }
+                    let position = initialY - (offset - createButtonInitialScrollOffset)
+                    let threshold: CGFloat = compactCreateVisible ? 84 : 58
+                    let shouldCompact = position < threshold
+                    if shouldCompact != compactCreateVisible {
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                            compactCreateVisible = shouldCompact
+                        }
                     }
                 }
             }
+
+            .coordinateSpace(name: "homeScroll")
             if showSourceChooser { sourceChooser.zIndex(9) }
             if let output = detailsOutput {
                 MJOverlay(dismiss: {
@@ -157,12 +171,31 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.25), value: namingItem?.id)
         // ONE sheet on the root: stacking several presentation modifiers on one view is unreliable on iOS 14/15.
         .sheet(item: $sheet) { item in sheetContent(item) }
-        .alert(item: $noticeMessage) { n in
-            Alert(title: L("error.title"), message: Text(n.message), dismissButton: .default(L("common.ok")))
+        .alert(item: $rootAlert) { alert in
+            switch alert {
+            case .notice(let notice):
+                return Alert(title: L("error.title"), message: Text(notice.message),
+                             dismissButton: .default(L("common.ok")))
+            case .library(let item):
+                switch item {
+                case .output(let output):
+                    return Alert(title: L("common.confirm"), message: Text(output.url.lastPathComponent),
+                                 primaryButton: .destructive(L("common.delete")) {
+                                     withAnimation { store.deleteOutput(output) }
+                                 },
+                                 secondaryButton: .cancel(L("common.cancel")))
+                case .pending(let pending):
+                    return Alert(title: L("lib.pending.discard"), message: Text(pending.videoFilename),
+                                 primaryButton: .destructive(L("common.delete")) {
+                                     withAnimation { store.discardPending(pending) }
+                                 },
+                                 secondaryButton: .cancel(L("common.cancel")))
+                }
+            }
         }
         .onReceive(store.$notice) { n in
             guard let n = n else { return }
-            DispatchQueue.main.async { noticeMessage = n; store.notice = nil }
+            DispatchQueue.main.async { rootAlert = .notice(n); store.notice = nil }
         }
         // If the waiting item was saved or removed elsewhere (e.g. from the library), drop the stale naming state.
         .onReceive(store.$pendingWallpapers) { items in
@@ -190,7 +223,15 @@ struct RootView: View {
         case .settings:
             SettingsView(isBusy: job.running || job.namingID != nil).environmentObject(store)
         case .library(let initialTab):
-            LibraryView(initialTab: initialTab, onClose: { sheet = nil }).environmentObject(store)
+            LibraryView(
+
+                initialTab: initialTab,
+
+                onClose: { sheet = nil },
+
+                onRequestDelete: { item in rootAlert = .library(item) }
+
+            ).environmentObject(store)
         case .photos:
             PhotoVideoPicker(
                 selectionLimit: 1,
@@ -476,10 +517,14 @@ struct RootView: View {
         .buttonStyle(MJPrimaryButtonStyle(enabled: !job.running))
         .disabled(job.running)
         .matchedGeometryEffect(id: "home-create-button", in: createButtonNamespace, isSource: !compactCreateVisible)
-        .background(GeometryReader { proxy in
-            Color.clear.preference(key: CreateButtonPositionKey.self,
-                                     value: proxy.frame(in: .named("homeScroll")).minY)
-        })
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.frame(in: .named("homeScroll")).minY
+        } action: { position in
+            if createButtonInitialY == nil {
+                createButtonInitialY = position
+                createButtonInitialScrollOffset = currentScrollOffset
+            }
+        }
     }
     @ViewBuilder private var statusPanel: some View {
         if job.running {

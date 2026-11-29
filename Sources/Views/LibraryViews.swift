@@ -10,20 +10,21 @@ struct LibraryView: View {
     var embeddedTab: Binding<Int>? = nil
     var onRequestSave: ((PendingWallpaper) -> Void)? = nil
     var onRequestDetails: ((OutputFile) -> Void)? = nil
+    var onRequestDelete: ((LibraryAlert) -> Void)? = nil
 
     @State private var tab: Int
     @State private var shareURL: URL?
     @State private var detailsOutput: OutputFile?
     @State private var namingItem: PendingWallpaper?
-    @State private var alert: LibraryAlert?
 
-    init(initialTab: Int = 0, onClose: @escaping () -> Void, embedded: Bool = false, embeddedTab: Binding<Int>? = nil, onRequestSave: ((PendingWallpaper) -> Void)? = nil, onRequestDetails: ((OutputFile) -> Void)? = nil) {
+    init(initialTab: Int = 0, onClose: @escaping () -> Void, embedded: Bool = false, embeddedTab: Binding<Int>? = nil, onRequestSave: ((PendingWallpaper) -> Void)? = nil, onRequestDetails: ((OutputFile) -> Void)? = nil, onRequestDelete: ((LibraryAlert) -> Void)? = nil) {
         self.initialTab = initialTab == 1 ? 1 : 0
         self.onClose = onClose
         self.embedded = embedded
         self.embeddedTab = embeddedTab
         self.onRequestSave = onRequestSave
         self.onRequestDetails = onRequestDetails
+        self.onRequestDelete = onRequestDelete
         _tab = State(initialValue: initialTab == 1 ? 1 : 0)
     }
 
@@ -107,18 +108,6 @@ struct LibraryView: View {
             .sheet(item: Binding(get: { shareURL.map { ShareItem(url: $0) } }, set: { shareURL = $0?.url })) { item in
                 ShareSheet(items: [item.url], scopeURLs: store.outputFolderForAccess().map { [$0] } ?? [])
             }
-            .alert(item: $alert) { (a: LibraryAlert) -> Alert in
-                switch a {
-                case .output(let o):
-                    return Alert(title: L("common.confirm"), message: Text(o.url.lastPathComponent),
-                                 primaryButton: .destructive(L("common.delete")) { withAnimation { store.deleteOutput(o) } },
-                                 secondaryButton: .cancel(L("common.cancel")))
-                case .pending(let p):
-                    return Alert(title: L("lib.pending.discard"), message: Text(p.videoFilename),
-                                 primaryButton: .destructive(L("common.delete")) { withAnimation { store.discardPending(p) } },
-                                 secondaryButton: .cancel(L("common.cancel")))
-                }
-            }
             .onAppear { store.reload() }
     }
 
@@ -169,7 +158,7 @@ struct LibraryView: View {
         .mjCard(radius: 18, fill: 0.055)
         .contextMenu {
             Button { shareURL = o.url } label: { Label(Loc.t("common.share"), systemImage: "square.and.arrow.up") }
-            Button { alert = .output(o) } label: { Label(Loc.t("common.delete"), systemImage: "trash") }
+            Button { onRequestDelete?(.output(o)) } label: { Label(Loc.t("common.delete"), systemImage: "trash") }
         }
     }
 
@@ -235,7 +224,7 @@ struct LibraryView: View {
         .mjCard(radius: 18, fill: 0.055)
         .contextMenu {
             Button { requestSave(item) } label: { Label(Loc.t("lib.pending.save"), systemImage: "square.and.arrow.down") }
-            Button { alert = .pending(item) } label: { Label(Loc.t("lib.pending.discard"), systemImage: "trash") }
+            Button { onRequestDelete?(.pending(item)) } label: { Label(Loc.t("lib.pending.discard"), systemImage: "trash") }
         }
     }
 }
