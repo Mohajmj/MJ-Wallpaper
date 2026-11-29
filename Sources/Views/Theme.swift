@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Observation
 
 // MARK: - Shared strings helpers
 
@@ -11,15 +12,25 @@ extension Loc {
 
 // MARK: - Palette (identity colours are unchanged from 1.1/1.2)
 
+@Observable
+final class MJThemeState {
+    var systemIsNight = false
+}
+
 enum MJ {
-    // Updated from SwiftUI's effective system color scheme by RootView.
-    static var systemIsNight = false
+    // Observable system appearance shared by all SwiftUI views.
+    static let theme = MJThemeState()
+
+    static var systemIsNight: Bool {
+        get { theme.systemIsNight }
+        set { theme.systemIsNight = newValue }
+    }
 
     static var isNight: Bool {
         switch UserDefaults.standard.string(forKey: "appearance") ?? "system" {
         case "dark": return true
         case "light": return false
-        default: return systemIsNight
+        default: return theme.systemIsNight
         }
     }
 
