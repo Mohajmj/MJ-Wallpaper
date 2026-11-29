@@ -39,6 +39,7 @@ struct RootView: View {
     @State private var detailsOutput: OutputFile?
     @State private var compactCreateVisible = false
     @State private var showSourceChooser = false
+    @State private var themeRefresh = false
     @Namespace private var createButtonNamespace
 
     private var namingItem: PendingWallpaper? {
@@ -47,6 +48,7 @@ struct RootView: View {
     }
 
     var body: some View {
+        let _ = themeRefresh
         ZStack {
             MJBackground()
 
@@ -170,9 +172,11 @@ struct RootView: View {
         }
         .onChange(of: systemColorScheme) { newValue in
             MJ.systemIsNight = newValue == .dark
+            themeRefresh.toggle()
         }
         .onAppear {
             MJ.systemIsNight = systemColorScheme == .dark
+            themeRefresh.toggle()
             if store.outputFolderNeedsSelection {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     if sheet == nil && store.outputFolderNeedsSelection { sheet = .outputFolder }
