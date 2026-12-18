@@ -371,7 +371,6 @@ final class AppStore: ObservableObject {
 
         }
 
-    }
 
     @discardableResult
 
