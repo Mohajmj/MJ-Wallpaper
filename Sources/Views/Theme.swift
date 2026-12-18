@@ -253,21 +253,39 @@ struct ThumbnailView: View {
     }
 
     private func load() {
+
         guard let name = filename else { image = nil; return }
+
         image = nil
+
+        guard let url = store.thumbnailURL(name) else { return }
+
         if let cached = ThumbnailCache.shared.image(for: name) {
+
             image = cached
+
             return
+
         }
-        let url = store.thumbnailURL(name)
+
         DispatchQueue.global(qos: .userInitiated).async {
-            guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else { return }
+
+            guard let data = try? Data(contentsOf: url),
+
+                  let img = UIImage(data: data) else { return }
+
             ThumbnailCache.shared.set(img, for: name)
+
             DispatchQueue.main.async {
+
                 guard filename == name else { return }
+
                 image = img
+
             }
+
         }
+
     }
 }
 

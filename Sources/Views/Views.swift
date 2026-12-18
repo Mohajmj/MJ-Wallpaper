@@ -625,38 +625,75 @@ final class ConversionJob: ObservableObject {
     func finishSaved(_ result: DeliveryResult) { namingID = nil; saved = result; message = nil }
 
     func start(video: URL, store: AppStore) {
-        guard !running else { return }                 // ignore double taps: no overlapping conversions
-        guard !store.outputFolderNeedsSelection else { message = Loc.t("settings.output.missing"); return }
-        guard let template = store.templateURL() else { message = Loc.t("create.template.missing"); return }
-        guard VideoProbe.isSupported(video) else {
-            message = EngineError.unsupportedFormat(video.pathExtension.lowercased()).localizedDescription; return
+        guard !running else { return }
+        guard !store.outputFolderNeedsSelection else {
+            message = Loc.t("settings.output.missing")
+            return
         }
+        guard let template = store.templateURL() else {
+            message = Loc.t("create.template.missing")
+            return
+        }
+        guard VideoProbe.isSupported(video) else {
+            message = EngineError.unsupportedFormat(video.pathExtension.lowercased()).localizedDescription
+            return
+        }
+
         let out = store.uniqueOutput("pending-" + UUID().uuidString)
-        running = true; percent = 0; message = nil; saved = nil; namingID = nil
+        guard let operation = store.fileOperationCoordinator.beginOperation(
+            kind: "conversion",
+            protectedURLs: [video, out]
+        ) else {
+            message = Loc.t("pending.err.persist")
+            return
+        }
+
+        running = true
+        percent = 0
+        message = nil
+        saved = nil
+        namingID = nil
         stageKey = "stage.analyze"
-        cancel = CancelFlag(); let flag = cancel
+        cancel = CancelFlag()
+        let flag = cancel
         let began = Date()
         bg.begin()
+
         DispatchQueue.global(qos: .userInitiated).async {
             let b = TendiesBuilder()
             b.isCancelled = { flag.value }
             var last = -1
+
             do {
                 let r = try b.build(video: video, template: template, output: out) { p, _, key in
-                    guard p != last else { return }                // throttle UI updates
+                    guard p != last else { return }
                     last = p
-                    DispatchQueue.main.async { self.percent = p; self.stageKey = key }
+                    DispatchQueue.main.async {
+                        self.percent = p
+                        self.stageKey = key
+                    }
                 }
-                // Thumbnail is an independent extra step: it never changes the .tendies file and may fail silently.
+
                 let thumb = store.makeThumbnail(for: video, id: UUID().uuidString)
+
                 DispatchQueue.main.async {
-                    let id = store.enqueuePending(file: out, video: video, report: r,
-                                                  elapsed: Date().timeIntervalSince(began),
-                                                  proposedName: "", thumbnailFilename: thumb)
+                    let id = store.enqueuePending(
+                        file: out,
+                        video: video,
+                        report: r,
+                        elapsed: Date().timeIntervalSince(began),
+                        proposedName: "",
+                        thumbnailFilename: thumb
+                    )
+
+                    operation.finish()
                     self.running = false
                     self.bg.end()
+
                     if let id = id {
-                        withAnimation(.easeInOut(duration: 0.25)) { self.namingID = id }
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            self.namingID = id
+                        }
                         store.refreshStorageStats()
                     } else {
                         self.message = Loc.t("pending.err.persist")
@@ -666,14 +703,35 @@ final class ConversionJob: ObservableObject {
                 let cancelled = (error as? EngineError)?.isCancelled ?? false
                 try? FileManager.default.removeItem(at: out)
                 store.logError("build \(video.lastPathComponent): \(error)")
-                store.record(video: video, output: out, ok: false, report: nil, elapsed: Date().timeIntervalSince(began), cancelled: cancelled)
+                store.record(
+                    video: video,
+                    output: out,
+                    ok: false,
+
+                    report: nil,
+
+                    elapsed: Date().timeIntervalSince(began),
+
+                    cancelled: cancelled
+
+                )
+
+                operation.finish()
+
                 DispatchQueue.main.async {
+
                     self.message = cancelled ? nil : error.localizedDescription
+
                     self.running = false
+
                     self.bg.end()
+
                 }
+
             }
+
         }
+
     }
 }
 

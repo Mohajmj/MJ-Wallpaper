@@ -55,19 +55,36 @@ struct NamingCard: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(MJ.text(0.58))
 
-                TextField(Loc.t("settings.output.name.placeholder"), text: $name)
-                    .disableAutocorrection(true)
-                    .disabled(saving)
-                    .foregroundColor(MJ.text())
-                    .font(.system(size: 14, weight: .medium))
-                    .padding(.horizontal, 13)
-                    .frame(height: 45)
-                    .background(MJ.isNight ? Color(red: 0.105, green: 0.12, blue: 0.19) : Color.white.opacity(0.065))
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .stroke(MJ.blue.opacity(0.38), lineWidth: 1)
-                    )
+                HStack(spacing: 8) {
+                    TextField(Loc.t("settings.output.name.placeholder"), text: $name)
+                        .disableAutocorrection(true)
+                        .disabled(saving)
+                        .foregroundColor(MJ.text())
+                        .font(.system(size: 14, weight: .medium))
+
+                    if !name.isEmpty {
+                        Button {
+                            name = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .foregroundColor(MJ.text(0.55))
+                                .frame(width: 32, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Loc.t("naming.clear"))
+                        .disabled(saving)
+                    }
+                }
+                .padding(.horizontal, 13)
+                .frame(height: 45)
+                .background(MJ.isNight ? Color(red: 0.105, green: 0.12, blue: 0.19) : Color.white.opacity(0.065))
+                .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .stroke(MJ.blue.opacity(0.38), lineWidth: 1)
+                )
 
                 HStack(spacing: 8) {
                     Image(systemName: "doc.badge.checkmark")
@@ -283,9 +300,19 @@ struct DetailsCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        GeometryReader { geometry in
+            ZStack {
+                VStack(spacing: 12) {
             HStack(spacing: 10) {
-                ThumbnailView(filename: thumbnail, side: 48)
+                AnimatedWallpaperPreview(
+
+                    outputURL: output.url,
+
+                    fallback: thumbnail,
+
+                    side: 104
+
+                )
 
                 VStack(alignment: .leading, spacing: 3) {
                     L("details.title")
@@ -337,7 +364,7 @@ struct DetailsCard: View {
 
             }
 
-            .frame(maxHeight: 360)
+            .frame(maxHeight: min(360, max(80, geometry.size.height - 190)))
 
         }
 
@@ -396,10 +423,14 @@ struct DetailsCard: View {
         .padding(.horizontal, 22)
 
         .frame(maxWidth: 440)
+        .frame(maxHeight: max(120, geometry.size.height - 24))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
 
     }
 
-}
 
 /// Dimmed backdrop + centred card with a soft transition.
 struct MJOverlay<Content: View>: View {

@@ -13,133 +13,6 @@ enum Loc {
     }
 }
 
-struct HistoryRecord: Codable, Identifiable {
-    var id = UUID()
-    var date: String, time: String, video: String, output: String, status: String   // ok | fail | cancelled
-    var duration: Double = 0, frames: Int = 0, elapsed: Double = 0
-}
-struct ReportRecord: Codable, Identifiable {
-    var id = UUID()
-    var date: String, time: String, video: String, output: String, report: String
-}
-
-/// A finished wallpaper kept inside the app container.
-struct OutputFile: Identifiable, Equatable {
-    var url: URL
-    var size: Int64
-    var date: Date
-    var id: String { url.path }
-}
-
-
-struct PendingWallpaper: Codable, Identifiable {
-    var id: String
-    var stagingFilename: String
-    var videoFilename: String
-    var proposedName: String
-    var createdAt: Date
-    var elapsed: Double
-    var outputPath: String
-    var videoPath: String
-    var videoWidth: Int
-    var videoHeight: Int
-    var fps: String
-    var duration: String
-    var frames: Int
-    var refs: Int
-    var missing: Int
-    var zipOK: Bool
-    var thumbnailFilename: String?
-
-    var report: BuildReport {
-        BuildReport(outputPath: outputPath, videoPath: videoPath,
-                    videoWidth: videoWidth, videoHeight: videoHeight,
-                    fps: fps, duration: duration, frames: frames,
-                    refs: refs, missing: missing, zipOK: zipOK, timings: [])
-    }
-}
-
-/// Conversion data kept for a wallpaper that was delivered to the external folder.
-/// Only real values coming from the finished build are stored; nothing is invented.
-struct WallpaperMeta: Codable, Identifiable {
-    var id: String
-    var outputFilename: String
-    var outputPath: String
-    var videoName: String
-    var createdAt: Date
-    var elapsed: Double
-    var videoWidth: Int
-    var videoHeight: Int
-    var fps: String
-    var duration: String
-    var frames: Int
-    var refs: Int
-    var missing: Int
-    var zipOK: Bool
-    var thumbnailFilename: String?
-}
-
-/// What the info card shows. Every optional that is nil is simply not displayed.
-struct WallpaperDetails {
-    var finalName: String
-    var size: Int64
-    var path: String
-    var videoName: String?
-    var date: Date?
-    var duration: String?        // seconds, as produced by the build
-    var elapsed: Double?
-    var width: Int?
-    var height: Int?
-    var fps: String?
-    var frames: Int?
-    var refs: Int?
-    var missing: Int?
-    var zipOK: Bool?
-}
-
-struct StorageStats: Equatable {
-    var videosBytes: Int64 = 0, videosCount = 0
-    var pendingBytes: Int64 = 0, pendingCount = 0
-    var thumbsBytes: Int64 = 0
-    var total: Int64 { videosBytes + pendingBytes + thumbsBytes }
-}
-
-struct Notice: Identifiable {
-    let id = UUID()
-    let message: String
-}
-
-struct ImportSummary {
-    var imported: [URL] = []
-    var failures: [String] = []
-}
-
-/// Result of copying a finished wallpaper to the user's chosen folder.
-/// `shareURL` is the verified file URL; on success it points to the chosen external folder.
-struct DeliveryResult {
-    var shareURL: URL
-    var finalName: String { shareURL.lastPathComponent }
-    var errorKey: String?
-    var errorDetail: String?
-    var message: String? {
-        guard let k = errorKey else { return nil }
-        return errorDetail.map { Loc.t(k) + "\n" + $0 } ?? Loc.t(k)
-    }
-}
-
-enum ImportError: Error, LocalizedError {
-    case unsupported(String), emptyFile, invalidVideo, outOfSpace, access(String)
-    var errorDescription: String? {
-        switch self {
-        case .unsupported(let e): return String(format: Loc.t("import.err.unsupported"), e.isEmpty ? "?" : e)
-        case .emptyFile: return Loc.t("import.err.empty")
-        case .invalidVideo: return Loc.t("import.err.invalid")
-        case .outOfSpace: return Loc.t("import.err.space")
-        case .access(let d): return String(format: Loc.t("import.err.access"), d)
-        }
-    }
-}
-
 final class AppStore: ObservableObject {
     static let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 
@@ -150,6 +23,7 @@ final class AppStore: ObservableObject {
     let errorsURL: URL
     let thumbsDir: URL
     private let metaURL: URL
+    private let deletionJournalURL: URL
     private var metaBackupURL: URL { metaURL.deletingLastPathComponent().appendingPathComponent("MJ-Meta.backup.json") }
     private let ud: UserDefaults
     private static let outputBookmarkKey = "mj.outputFolderBookmark"
@@ -169,6 +43,8 @@ final class AppStore: ObservableObject {
     private let ioQueue = DispatchQueue(label: "mj.wallpaper.io", qos: .userInitiated)
     // Small append-only files (history / reports / error log).
     private let metaQueue = DispatchQueue(label: "mj.wallpaper.meta", qos: .utility)
+    let fileOperationCoordinator = FileOperationCoordinator()
+    private let pendingMutationLock = NSRecursiveLock()
     private var infoCache: [String: (stamp: Date, info: VideoInfo)] = [:]   // ioQueue only
 
     @Published var videos: [URL] = []
@@ -188,6 +64,7 @@ final class AppStore: ObservableObject {
         errorsURL = baseDirectory.appendingPathComponent("MJ-Errors.log")
         thumbsDir = baseDirectory.appendingPathComponent("MJ-Thumbnails")
         metaURL = baseDirectory.appendingPathComponent("MJ-Meta.json")
+        deletionJournalURL = baseDirectory.appendingPathComponent("MJ-Deletion-Journal.json")
         ud = defaults
         language = defaults.string(forKey: "lang") ?? "system"
         appearance = defaults.string(forKey: "appearance") ?? "system"
@@ -205,6 +82,7 @@ final class AppStore: ObservableObject {
         cleanTemporaryFiles()
         loadWallpaperMeta()
         loadPendingWallpapers()
+        recoverInterruptedDeletion()
         reconcileInterruptedDeliveries()
         reload()
         refreshStorageStats()
@@ -214,6 +92,9 @@ final class AppStore: ObservableObject {
     func enqueuePending(file: URL, video: URL, report: BuildReport,
                         elapsed: Double, proposedName: String,
                         thumbnailFilename: String? = nil) -> String? {
+        pendingMutationLock.lock()
+        defer { pendingMutationLock.unlock() }
+
         let source = file.standardizedFileURL
         guard source.deletingLastPathComponent() == outputDir.standardizedFileURL,
               FileManager.default.fileExists(atPath: source.path),
@@ -252,6 +133,9 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func updatePendingName(_ id: String, name: String) -> Bool {
+        pendingMutationLock.lock()
+        defer { pendingMutationLock.unlock() }
+
         var items = pendingWallpapers
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
         items[index].proposedName = name
@@ -260,19 +144,165 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func removePending(_ id: String) -> Bool {
+        guard let mutation = fileOperationCoordinator.beginPendingMutation(id: id) else {
+            return false
+        }
+        defer { mutation.finish() }
+
+        pendingMutationLock.lock()
+        defer { pendingMutationLock.unlock() }
+
         return savePendingWallpapers(pendingWallpapers.filter { $0.id != id })
     }
 
+    private func validatedPendingFile(_ item: PendingWallpaper) -> URL? {
+        guard isSafeBasename(item.stagingFilename, extensions: ["tendies"]) else {
+            return nil
+        }
+        return validatedPendingChild(item.stagingFilename, in: outputDir)
+    }
+
+    private func validatedPendingVideo(_ item: PendingWallpaper) -> URL? {
+        guard isSafeBasename(item.videoFilename, extensions: allowedVideoExtensions) else {
+            return nil
+        }
+        return validatedPendingChild(item.videoFilename, in: libraryDir)
+    }
+
+    // Compatibility wrappers for non-destructive UI callers.
     func pendingFile(_ item: PendingWallpaper) -> URL {
-        outputDir.appendingPathComponent(item.stagingFilename)
+        validatedPendingFile(item) ?? outputDir.appendingPathComponent(".blocked-" + UUID().uuidString)
     }
 
     func pendingVideo(_ item: PendingWallpaper) -> URL {
-        libraryDir.appendingPathComponent(item.videoFilename)
+        validatedPendingVideo(item) ?? libraryDir.appendingPathComponent(".blocked-" + UUID().uuidString)
     }
 
-    private func loadPendingWallpapers() {
+    private func validatedPendingChild(_ filename: String, in directory: URL) -> URL? {
         let fm = FileManager.default
+
+        guard (try? fm.destinationOfSymbolicLink(atPath: directory.path)) == nil,
+              let dirValues = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              dirValues.isDirectory == true,
+              dirValues.isSymbolicLink != true else {
+            return nil
+        }
+
+        let candidate = directory.appendingPathComponent(filename, isDirectory: false)
+
+        // Reject symbolic links, including dangling links.
+        guard (try? fm.destinationOfSymbolicLink(atPath: candidate.path)) == nil else {
+            return nil
+        }
+
+        if fm.fileExists(atPath: candidate.path) {
+            guard let attributes = try? fm.attributesOfItem(atPath: candidate.path),
+                  (attributes[.type] as? FileAttributeType) == .typeRegular else {
+                return nil
+            }
+        }
+
+        return candidate
+    }
+
+    // MARK: - Filename validation
+
+    private func isSafeIdentifier(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 128 else { return false }
+        return value.unicodeScalars.allSatisfy {
+            !CharacterSet.controlCharacters.contains($0)
+        } && !value.contains("/") && !value.contains("\\")
+    }
+
+    private func isSafeBasename(_ name: String, extensions: Set<String>) -> Bool {
+        guard !name.isEmpty,
+              name != ".", name != "..",
+              name == URL(fileURLWithPath: name).lastPathComponent,
+              !name.contains("/"), !name.contains("\\"),
+              name.unicodeScalars.allSatisfy({
+                  !CharacterSet.controlCharacters.contains($0)
+              }) else { return false }
+
+        return extensions.contains(URL(fileURLWithPath: name).pathExtension.lowercased())
+    }
+
+    private var allowedVideoExtensions: Set<String> {
+        Set(VideoProbe.supportedExtensions + VideoProbe.legacyExtensions)
+    }
+
+    private func isValidPendingRecord(_ item: PendingWallpaper) -> Bool {
+        guard isSafeIdentifier(item.id),
+              isSafeBasename(item.stagingFilename, extensions: ["tendies"]),
+              isSafeBasename(item.videoFilename, extensions: allowedVideoExtensions) else {
+            return false
+        }
+
+        if let thumbnail = item.thumbnailFilename {
+            guard isSafeBasename(thumbnail, extensions: ["jpg"]) else { return false }
+        }
+        return true
+    }
+
+    private func isValidPendingRecords(_ items: [PendingWallpaper]) -> Bool {
+        var ids = Set<String>()
+        var stagingNames = Set<String>()
+
+        for item in items {
+            guard isValidPendingRecord(item),
+                  ids.insert(item.id).inserted,
+                  stagingNames.insert(item.stagingFilename).inserted else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func isValidMetadataRecord(_ item: WallpaperMeta) -> Bool {
+        guard isSafeIdentifier(item.id),
+              isSafeBasename(item.outputFilename, extensions: ["tendies"]),
+              isSafeBasename(item.videoName, extensions: allowedVideoExtensions),
+              item.outputPath.hasPrefix("/"),
+              URL(fileURLWithPath: item.outputPath).lastPathComponent == item.outputFilename else {
+            return false
+        }
+
+        if let thumbnail = item.thumbnailFilename {
+            guard isSafeBasename(thumbnail, extensions: ["jpg"]) else { return false }
+        }
+        return true
+    }
+
+    private func isValidMetadataRecords(_ items: [WallpaperMeta]) -> Bool {
+        var ids = Set<String>()
+        var outputNames = Set<String>()
+
+        for item in items {
+            guard isValidMetadataRecord(item),
+                  ids.insert(item.id).inserted,
+                  outputNames.insert(item.outputFilename).inserted else {
+                return false
+            }
+        }
+        return true
+    }
+
+        private func loadPendingWallpapers() {
+        let fm = FileManager.default
+
+        func failClosed(_ reason: String) {
+            pendingQueueLoadFailed = true
+            pendingWallpapers = []
+            logError("pending queue blocked; files preserved: \(reason)")
+            publish {
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+            }
+        }
+
+        func decode(_ url: URL) throws -> (Data, [PendingWallpaper]) {
+            let data = try Data(contentsOf: url)
+            let items = try JSONDecoder().decode([PendingWallpaper].self, from: data)
+            return (data, items)
+        }
 
         if !fm.fileExists(atPath: pendingURL.path) {
             guard fm.fileExists(atPath: pendingBackupURL.path) else {
@@ -281,96 +311,163 @@ final class AppStore: ObservableObject {
                 return
             }
             do {
-                let data = try Data(contentsOf: pendingBackupURL)
-                let items = try JSONDecoder().decode([PendingWallpaper].self, from: data)
-                try data.write(to: pendingURL, options: .atomic)
-                pendingQueueLoadFailed = false
-                pendingWallpapers = items
-                logError("pending queue restored from backup after primary file was missing")
-            } catch {
-                pendingQueueLoadFailed = true
-                logError("pending backup restore failed: \(error)")
-                publish {
-                    self.notice = Notice(message: Loc.t("pending.err.persist"))
+                let backup = try decode(pendingBackupURL)
+                guard isValidPendingRecords(backup.1) else {
+                    failClosed("backup contains invalid records")
+                    return
                 }
+                try backup.0.write(to: pendingURL, options: .atomic)
+                pendingQueueLoadFailed = false
+                pendingWallpapers = backup.1
+                logError("pending queue restored from validated backup")
+            } catch {
+                failClosed("backup restore failed: \(error)")
             }
             return
         }
 
+        let primary: (Data, [PendingWallpaper])
         do {
-            let data = try Data(contentsOf: pendingURL)
-            let items = try JSONDecoder().decode([PendingWallpaper].self, from: data)
-            pendingQueueLoadFailed = false
-            pendingWallpapers = items
-            for item in items where !fm.fileExists(atPath: pendingFile(item).path) {
-                logError("pending staging file missing; queue entry preserved: \(item.id)")
-            }
+            primary = try decode(pendingURL)
         } catch {
             let primaryError = error
             do {
-                let backupData = try Data(contentsOf: pendingBackupURL)
-                let backupItems = try JSONDecoder().decode([PendingWallpaper].self, from: backupData)
+                let backup = try decode(pendingBackupURL)
+                guard isValidPendingRecords(backup.1) else {
+                    failClosed("backup contains invalid records")
+                    return
+                }
                 let archiveURL = pendingURL.deletingLastPathComponent()
                     .appendingPathComponent("MJ-Pending.corrupt-\(UUID().uuidString).json")
                 let corruptData = try Data(contentsOf: pendingURL)
                 try corruptData.write(to: archiveURL, options: .atomic)
-                try backupData.write(to: pendingURL, options: .atomic)
+                try backup.0.write(to: pendingURL, options: .atomic)
                 pendingQueueLoadFailed = false
-                pendingWallpapers = backupItems
+                pendingWallpapers = backup.1
                 logError("pending queue restored; corrupt original archived: \(archiveURL.lastPathComponent)")
-                for item in backupItems where !fm.fileExists(atPath: pendingFile(item).path) {
-                    logError("restored queue staging file missing; entry preserved: \(item.id)")
-                }
             } catch {
-                pendingQueueLoadFailed = true
-                logError("pending queue decode failed: \(primaryError); backup recovery failed: \(error)")
-                publish {
-                    self.notice = Notice(message: Loc.t("pending.err.persist"))
-                }
+                failClosed("primary decode failed: \(primaryError); backup recovery failed: \(error)")
+            }
+            return
+        }
+
+        guard isValidPendingRecords(primary.1) else {
+            failClosed("primary contains invalid records")
+            return
+        }
+
+        pendingQueueLoadFailed = false
+        pendingWallpapers = primary.1
+
+        for item in primary.1 {
+            guard let staging = validatedPendingFile(item) else {
+                logError("pending staging path invalid; queue entry preserved: \(item.id)")
+                continue
+            }
+            if !fm.fileExists(atPath: staging.path) {
+                logError("pending staging file missing; queue entry preserved: \(item.id)")
             }
         }
+
+        }
+
     }
 
     @discardableResult
+
     private func savePendingWallpapers(_ items: [PendingWallpaper]) -> Bool {
+
+        pendingMutationLock.lock()
+
+        defer { pendingMutationLock.unlock() }
+
         guard !pendingQueueLoadFailed else {
-            logError("pending queue write blocked: original queue could not be decoded")
+
+            logError("pending queue write blocked: original queue could not be recovered")
+
             publish {
+
                 self.notice = Notice(message: Loc.t("pending.err.persist"))
+
             }
+
             return false
+
+        }
+
+        guard isValidPendingRecords(items) else {
+
+            logError("pending queue write blocked: invalid or duplicate filename/identifier")
+
+            publish {
+
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+
+            }
+
+            return false
+
         }
 
         do {
+
             let data = try JSONEncoder().encode(items)
+
             try data.write(to: pendingURL, options: .atomic)
 
             do {
+
                 try data.write(to: pendingBackupURL, options: .atomic)
+
             } catch {
+
                 logError("pending backup refresh failed; primary queue is saved: \(error)")
+
             }
 
             publish { self.pendingWallpapers = items }
+
             return true
+
         } catch {
+
             logError("pending queue persistence failed: \(error)")
+
             publish { self.notice = Notice(message: Loc.t("pending.err.persist")) }
+
             return false
+
         }
+
     }
 
-    private func publish(_ work: @escaping () -> Void) {
+private func publish(_ work: @escaping () -> Void) {
         if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
     }
 
     /// Removes a waiting wallpaper only after its queue update is safely persisted.
     func discardPending(_ item: PendingWallpaper) {
+        guard let mutation = fileOperationCoordinator.beginPendingMutation(id: item.id) else {
+            return
+        }
+        defer { mutation.finish() }
+
+        pendingMutationLock.lock()
+        defer { pendingMutationLock.unlock() }
+
         guard let current = pendingWallpapers.first(where: { $0.id == item.id }) else {
             return
         }
 
-        let source = pendingFile(current)
+        guard let source = validatedPendingFile(current),
+              FileManager.default.fileExists(atPath: source.path) else {
+            logError("pending discard blocked: staging path invalid or file missing: \(current.id)")
+            publish {
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+            }
+            return
+        }
+
         let originalQueue = pendingWallpapers
         let remaining = originalQueue.filter { $0.id != current.id }
 
@@ -379,9 +476,7 @@ final class AppStore: ObservableObject {
         }
 
         do {
-            if FileManager.default.fileExists(atPath: source.path) {
-                try FileManager.default.removeItem(at: source)
-            }
+            try FileManager.default.removeItem(at: source)
             guard !FileManager.default.fileExists(atPath: source.path) else {
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -400,12 +495,30 @@ final class AppStore: ObservableObject {
 
     // MARK: saved-wallpaper metadata + thumbnails
 
-    func thumbnailURL(_ filename: String) -> URL { thumbsDir.appendingPathComponent(filename) }
+    func thumbnailURL(_ filename: String) -> URL? {
+        guard isSafeBasename(filename, extensions: ["jpg"]),
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: thumbsDir.path)) == nil,
+              let dirValues = try? thumbsDir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              dirValues.isDirectory == true,
+              dirValues.isSymbolicLink != true else { return nil }
+
+        let url = thumbsDir.appendingPathComponent(filename, isDirectory: false)
+        let fm = FileManager.default
+        guard (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil else { return nil }
+
+        if fm.fileExists(atPath: url.path) {
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular else { return nil }
+        }
+        return url
+    }
 
     /// Generates the square thumbnail for a video. Independent of the .tendies pipeline: failure only means "no thumbnail".
     func makeThumbnail(for video: URL, id: String) -> String? {
+        guard isSafeIdentifier(id) else { return nil }
         let name = id + ".jpg"
-        let ok = ThumbnailService.generate(video: video, to: thumbnailURL(name))
+        guard let destination = thumbnailURL(name) else { return nil }
+        let ok = ThumbnailService.generate(video: video, to: destination)
         if !ok { logError("thumbnail generation failed for \(video.lastPathComponent)") }
         return ok ? name : nil
     }
@@ -413,15 +526,29 @@ final class AppStore: ObservableObject {
     /// Deletes a thumbnail unless another pending item or saved record still uses it.
     private func releaseThumbnail(_ filename: String?, excludingPending: String? = nil, excludingMeta: String? = nil) {
         guard let filename = filename else { return }
-        let usedByPending = pendingWallpapers.contains { $0.thumbnailFilename == filename && $0.id != excludingPending }
-        let usedByMeta = wallpaperMeta.values.contains { $0.thumbnailFilename == filename && $0.id != excludingMeta }
+        let usedByPending = pendingWallpapers.contains {
+            $0.thumbnailFilename == filename && $0.id != excludingPending
+        }
+        let usedByMeta = wallpaperMeta.values.contains {
+            $0.thumbnailFilename == filename && $0.id != excludingMeta
+        }
         guard !usedByPending && !usedByMeta else { return }
+        guard let url = thumbnailURL(filename) else {
+            logError("thumbnail deletion blocked: unsafe path")
+            return
+        }
 
-        let url = thumbnailURL(filename)
-        if FileManager.default.fileExists(atPath: url.path) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            guard (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil,
+                  let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  (attrs[.type] as? FileAttributeType) == .typeRegular else {
+                logError("thumbnail deletion blocked: invalid file")
+                return
+            }
             do {
-                try FileManager.default.removeItem(at: url)
-                guard !FileManager.default.fileExists(atPath: url.path) else {
+                try fm.removeItem(at: url)
+                guard !fm.fileExists(atPath: url.path) else {
                     logError("thumbnail deletion verification failed: \(filename)")
                     return
                 }
@@ -431,6 +558,179 @@ final class AppStore: ObservableObject {
             }
         }
         ThumbnailCache.shared.remove(filename)
+
+    }
+
+    private func isValidDeletionJournalEntry(_ entry: DeletionJournalEntry) -> Bool {
+        guard isSafeIdentifier(entry.id),
+              isSafeBasename(entry.outputFilename, extensions: ["tendies"]),
+              entry.outputPath.hasPrefix("/"),
+              URL(fileURLWithPath: entry.outputPath).lastPathComponent == entry.outputFilename else {
+            return false
+        }
+        return true
+    }
+
+    private func persistDeletionJournal(_ entry: DeletionJournalEntry) -> Bool {
+        guard isValidDeletionJournalEntry(entry),
+              let data = try? JSONEncoder().encode(entry) else {
+            logError("deletion journal write blocked: invalid entry")
+            return false
+        }
+
+        do {
+            return try metaQueue.sync {
+                guard !FileManager.default.fileExists(atPath: self.deletionJournalURL.path) else {
+                    self.logError("deletion journal write blocked: unresolved journal already exists")
+                    return false
+                }
+                try data.write(to: self.deletionJournalURL, options: .atomic)
+                return true
+            }
+        } catch {
+            logError("deletion journal persistence failed: \(error)")
+            return false
+        }
+    }
+
+    private func loadDeletionJournal() -> DeletionJournalEntry? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: deletionJournalURL.path) else { return nil }
+
+        do {
+            let data = try Data(contentsOf: deletionJournalURL)
+            let entry = try JSONDecoder().decode(DeletionJournalEntry.self, from: data)
+            guard isValidDeletionJournalEntry(entry) else {
+                logError("deletion journal recovery blocked: invalid record")
+                return nil
+            }
+            return entry
+        } catch {
+            logError("deletion journal recovery blocked: unreadable record: \(error)")
+            return nil
+        }
+    }
+
+    private func clearDeletionJournal() -> Bool {
+        guard FileManager.default.fileExists(atPath: deletionJournalURL.path) else {
+            return true
+        }
+        do {
+            try metaQueue.sync {
+                try FileManager.default.removeItem(at: self.deletionJournalURL)
+            }
+            return !FileManager.default.fileExists(atPath: deletionJournalURL.path)
+        } catch {
+            logError("deletion journal removal failed: \(error)")
+            return false
+        }
+    }
+
+    /// Recovers an interrupted external deletion without deleting an unverified file.
+    private func recoverInterruptedDeletion() {
+        guard FileManager.default.fileExists(atPath: deletionJournalURL.path) else {
+            return
+        }
+
+        guard let entry = loadDeletionJournal() else {
+            logError("deletion recovery blocked: journal exists but is unreadable or invalid")
+            return
+        }
+
+        guard !metaLoadFailed,
+              let folder = resolveOutputFolder(),
+              folder.startAccessingSecurityScopedResource() else {
+            logError("deletion recovery deferred: metadata or output folder unavailable")
+            return
+        }
+        defer { folder.stopAccessingSecurityScopedResource() }
+
+        let fm = FileManager.default
+        guard (try? fm.destinationOfSymbolicLink(atPath: folder.path)) == nil,
+              let folderValues = try? folder.resourceValues(
+                  forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+              ),
+              folderValues.isDirectory == true,
+              folderValues.isSymbolicLink != true else {
+            logError("deletion recovery blocked: selected output folder is not a safe directory")
+            return
+        }
+
+        let target = URL(fileURLWithPath: entry.outputPath).standardizedFileURL
+        guard target.lastPathComponent == entry.outputFilename,
+              target.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
+            logError("deletion recovery blocked: journal path does not match selected folder")
+            return
+        }
+        let exists = fm.fileExists(atPath: target.path)
+        let currentMeta = wallpaperMeta[entry.outputFilename]
+
+        if let meta = currentMeta {
+            guard meta.id == entry.id,
+                  meta.outputFilename == entry.outputFilename,
+                  URL(fileURLWithPath: meta.outputPath).standardizedFileURL == target else {
+                logError("deletion recovery blocked: metadata identity mismatch")
+                return
+            }
+
+            if exists {
+                guard let values = try? target.resourceValues(
+                    forKeys: [.isSymbolicLinkKey, .fileResourceTypeKey]
+                ),
+                values.isSymbolicLink == false,
+                values.fileResourceType == .regular else {
+                    logError("deletion recovery blocked: existing target is not a regular file")
+                    return
+                }
+
+                // The physical deletion did not complete. Preserve both file and metadata.
+                guard clearDeletionJournal() else {
+                    logError("deletion recovery deferred: journal could not be cleared")
+                    return
+                }
+                logError("interrupted deletion cancelled safely: \(entry.outputFilename)")
+                return
+            }
+
+            // The file is gone; finish the metadata side of the interrupted transaction.
+            wallpaperMeta[entry.outputFilename] = nil
+            guard persistWallpaperMeta() else {
+                wallpaperMeta[entry.outputFilename] = meta
+                logError("deletion recovery deferred: metadata persistence failed")
+                return
+            }
+
+            guard clearDeletionJournal() else {
+                logError("deletion recovery deferred: completed journal could not be cleared")
+                return
+            }
+            if let thumbnail = meta.thumbnailFilename {
+                releaseThumbnail(thumbnail, excludingMeta: meta.id)
+            }
+            logError("interrupted deletion completed during recovery: \(entry.outputFilename)")
+            return
+        }
+
+        guard !exists else {
+
+            logError("deletion recovery blocked: target exists without matching metadata")
+
+            return
+
+        }
+
+        // Both sides are already absent; only the durable journal remains.
+
+        guard clearDeletionJournal() else {
+
+            logError("deletion recovery deferred: final journal cleanup failed")
+
+            return
+
+        }
+
+        logError("interrupted deletion finalized: \(entry.outputFilename)")
+
     }
 
     private func loadWallpaperMeta() {
@@ -438,62 +738,83 @@ final class AppStore: ObservableObject {
         let primaryExists = fm.fileExists(atPath: metaURL.path)
         let backupExists = fm.fileExists(atPath: metaBackupURL.path)
 
+        func failClosed(_ reason: String) {
+            wallpaperMeta = [:]
+            metaLoadFailed = true
+            logError("metadata blocked; original files preserved: \(reason)")
+            publish {
+                self.notice = Notice(message: Loc.t("meta.err.corrupt"))
+            }
+        }
+
+        func decode(_ url: URL) -> (Data, [WallpaperMeta])? {
+            guard let data = try? Data(contentsOf: url),
+                  let list = try? JSONDecoder().decode([WallpaperMeta].self, from: data) else {
+                return nil
+            }
+            return (data, list)
+        }
+
+        func activate(_ items: [WallpaperMeta]) {
+            wallpaperMeta = Dictionary(
+                uniqueKeysWithValues: items.map { ($0.outputFilename, $0) }
+            )
+            metaLoadFailed = false
+        }
+
         guard primaryExists || backupExists else {
             wallpaperMeta = [:]
             metaLoadFailed = false
             return
         }
 
-        func decode(_ url: URL) -> (Data, [WallpaperMeta])? {
-            guard let data = try? Data(contentsOf: url),
-                  let list = try? JSONDecoder().decode([WallpaperMeta].self, from: data) else { return nil }
-            return (data, list)
-        }
+        if primaryExists, let primary = decode(metaURL) {
+            guard isValidMetadataRecords(primary.1) else {
+                failClosed("primary contains invalid or duplicate records")
+                return
+            }
 
-        if let primary = decode(metaURL) {
-            var map: [String: WallpaperMeta] = [:]
-            for item in primary.1 { map[item.outputFilename] = item }
-            wallpaperMeta = map
-            metaLoadFailed = false
-            do { try primary.0.write(to: metaBackupURL, options: .atomic) }
-            catch { logError("metadata backup refresh failed: \(error)") }
+            activate(primary.1)
+            do {
+                try primary.0.write(to: metaBackupURL, options: .atomic)
+            } catch {
+                logError("metadata backup refresh failed: \(error)")
+            }
             return
         }
 
-        if let backup = decode(metaBackupURL) {
-            if primaryExists {
-                let archive = metaURL.deletingLastPathComponent()
-                    .appendingPathComponent("MJ-Meta.corrupt-\(UUID().uuidString).json")
-                do { try fm.copyItem(at: metaURL, to: archive) }
-                catch { logError("corrupt metadata archive failed: \(error)") }
-            }
-            do {
-                try backup.0.write(to: metaURL, options: .atomic)
-                var map: [String: WallpaperMeta] = [:]
-                for item in backup.1 { map[item.outputFilename] = item }
-                wallpaperMeta = map
-                metaLoadFailed = false
-                logError("metadata restored from backup")
-                publish { self.notice = Notice(message: Loc.t("meta.err.restored")) }
-            } catch {
-                wallpaperMeta = [:]
-                metaLoadFailed = true
-                logError("metadata backup restore failed: \(error)")
-                publish { self.notice = Notice(message: Loc.t("meta.err.corrupt")) }
-            }
+        guard let backup = decode(metaBackupURL) else {
+            failClosed("metadata primary/backup unreadable")
+            return
+        }
+
+        guard isValidMetadataRecords(backup.1) else {
+            failClosed("metadata backup contains invalid or duplicate records")
             return
         }
 
         if primaryExists {
             let archive = metaURL.deletingLastPathComponent()
                 .appendingPathComponent("MJ-Meta.corrupt-\(UUID().uuidString).json")
-            do { try fm.copyItem(at: metaURL, to: archive) }
-            catch { logError("corrupt metadata archive failed: \(error)") }
+
+            do {
+                try fm.copyItem(at: metaURL, to: archive)
+            } catch {
+                failClosed("could not archive corrupt primary: \(error)")
+                return
+            }
         }
-        wallpaperMeta = [:]
-        metaLoadFailed = true
-        logError("metadata unreadable; destructive operations blocked")
-        publish { self.notice = Notice(message: Loc.t("meta.err.corrupt")) }
+
+        do {
+            try backup.0.write(to: metaURL, options: .atomic)
+            activate(backup.1)
+            logError("metadata restored from validated backup")
+            publish {
+                self.notice = Notice(message: Loc.t("meta.err.restored"))
+            }
+        } catch {
+            failClosed("metadata backup restore failed: \(error)")
+        }
     }
 
     /// Reconciles a delivery interrupted after metadata commit but before queue removal.
@@ -508,64 +829,114 @@ final class AppStore: ObservableObject {
         }
         defer { folder.stopAccessingSecurityScopedResource() }
 
-        var recovered: [(PendingWallpaper, URL)] = []
+        var recovered: [(PendingWallpaper, URL, URL, URL)] = []
         for item in pendingWallpapers {
-            guard let meta = wallpaperMeta.values.first(where: { $0.id == item.id }) else {
-                continue
-            }
-            let output = folder.appendingPathComponent(meta.outputFilename)
-            let size = ((try? FileManager.default.attributesOfItem(atPath: output.path))?[.size] as? NSNumber)?.int64Value ?? 0
-            let staging = pendingFile(item)
-            guard output.pathExtension.lowercased() == "tendies",
-                  output.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
-                  URL(fileURLWithPath: meta.outputPath).standardizedFileURL == output.standardizedFileURL,
-                  FileManager.default.fileExists(atPath: output.path),
+            guard let meta = wallpaperMeta.values.first(where: { $0.id == item.id }),
+                  let staging = validatedPendingFile(item),
+                  let video = validatedPendingVideo(item),
                   FileManager.default.fileExists(atPath: staging.path),
-                  size > 0,
-                  FileManager.default.contentsEqual(atPath: staging.path, andPath: output.path) else {
+                  FileManager.default.fileExists(atPath: video.path) else {
                 continue
             }
-            recovered.append((item, output))
+
+            let output = folder.appendingPathComponent(meta.outputFilename)
+
+            let size = ((try? FileManager.default.attributesOfItem(atPath: output.path))?[.size] as? NSNumber)?.int64Value ?? 0
+
+            guard output.pathExtension.lowercased() == "tendies",
+
+                  output.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
+
+                  URL(fileURLWithPath: meta.outputPath).standardizedFileURL == output.standardizedFileURL,
+
+                  FileManager.default.fileExists(atPath: output.path),
+
+                  size > 0,
+
+                  FileManager.default.contentsEqual(atPath: staging.path, andPath: output.path) else {
+
+                continue
+
+            }
+
+            recovered.append((item, output, staging, video))
+
         }
 
         guard !recovered.isEmpty else { return }
+
         let recoveredIDs = Set(recovered.map { $0.0.id })
+
         let remaining = pendingWallpapers.filter { !recoveredIDs.contains($0.id) }
 
         guard savePendingWallpapers(remaining) else {
+
             logError("delivery recovery deferred: pending queue could not be saved")
+
             return
+
         }
 
-        for (item, output) in recovered {
-            let staging = pendingFile(item)
+        for (item, output, staging, video) in recovered {
+
             do {
+
                 if FileManager.default.fileExists(atPath: staging.path) {
+
                     try FileManager.default.removeItem(at: staging)
+
                 }
+
             } catch {
+
                 logError("recovered staging cleanup failed: \(error)")
+
             }
-            record(video: pendingVideo(item), output: output, ok: true,
+
+            record(video: video, output: output, ok: true,
+
                    report: item.report, elapsed: item.elapsed)
+
             logError("interrupted delivery recovered: \(output.lastPathComponent)")
+
         }
+
         refreshStorageStats()
+
     }
+
+
 
     @discardableResult
     private func persistWallpaperMeta() -> Bool {
-         guard !metaLoadFailed else {
+        guard !metaLoadFailed else {
+            logError("metadata write blocked: existing metadata could not be recovered")
+            return false
+        }
 
-            logError("metadata write blocked because existing metadata could not be recovered")
+        let list = Array(wallpaperMeta.values)
+
+        guard isValidMetadataRecords(list) else {
+
+            logError("metadata write blocked: invalid or duplicate records")
+
+            publish {
+
+                self.notice = Notice(message: Loc.t("meta.err.corrupt"))
+
+            }
 
             return false
 
         }
 
-        let list = Array(wallpaperMeta.values)
+        guard let data = try? JSONEncoder().encode(list) else {
 
-        guard let data = try? JSONEncoder().encode(list) else { return false }
+            logError("metadata encoding failed")
+
+            return false
+
+        }
 
         do {
 
@@ -579,7 +950,11 @@ final class AppStore: ObservableObject {
 
             logError("wallpaper metadata persistence failed: \(error)")
 
-            publish { self.notice = Notice(message: Loc.t("pending.err.persist")) }
+            publish {
+
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+
+            }
 
             return false
 
@@ -604,20 +979,8 @@ final class AppStore: ObservableObject {
     }
 
     private func rollbackDeliveredFile(_ url: URL) {
-        guard let folder = resolveOutputFolder(),
-              url.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL,
-              folder.startAccessingSecurityScopedResource() else {
-            logError("delivery rollback skipped: output folder access unavailable")
-            return
-        }
-        defer { folder.stopAccessingSecurityScopedResource() }
-        do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-        } catch {
-            logError("delivery rollback failed: \(error)")
-        }
+        // URL alone does not prove ownership of an external file.
+        logError("delivery rollback skipped: file ownership cannot be verified: \(url.lastPathComponent)")
     }
 
     func meta(for output: OutputFile) -> WallpaperMeta? { wallpaperMeta[output.url.lastPathComponent] }
@@ -653,22 +1016,41 @@ final class AppStore: ObservableObject {
             }
             return
         }
-        let source = pendingFile(item)
-        guard updatePendingName(item.id, name: name) else {
+        guard let source = validatedPendingFile(item),
+              let video = validatedPendingVideo(item),
+              FileManager.default.fileExists(atPath: source.path),
+              FileManager.default.fileExists(atPath: video.path) else {
+            logError("pending delivery blocked: source path validation or existence check failed: \(item.id)")
+            let failure = DeliveryResult(shareURL: pendingFile(item), errorKey: "pending.err.persist")
+            DispatchQueue.main.async {
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+                completion(failure)
+            }
+            return
+        }
+
+        guard let mutation = fileOperationCoordinator.beginPendingMutation(id: item.id) else {
             let failure = DeliveryResult(shareURL: source, errorKey: "pending.err.persist")
             DispatchQueue.main.async { completion(failure) }
             return
         }
-        let video = pendingVideo(item)
+        guard updatePendingName(item.id, name: name) else {
+            mutation.finish()
+            let failure = DeliveryResult(shareURL: source, errorKey: "pending.err.persist")
+            DispatchQueue.main.async { completion(failure) }
+            return
+        }
         let fallback = (item.videoFilename as NSString).deletingPathExtension
         DispatchQueue.global(qos: .userInitiated).async {
             let delivery = self.deliver(source, named: name, fallbackName: fallback)
             if let failure = delivery.message {
+                mutation.finish()
                 self.logError("delivery failed for \(item.videoFilename): \(failure)")
                 DispatchQueue.main.async { completion(delivery) }
                 return
             }
             DispatchQueue.main.async {
+                defer { mutation.finish() }
                 var report = item.report
                 report.outputPath = delivery.shareURL.path
                 let m = WallpaperMeta(id: item.id, outputFilename: delivery.finalName, outputPath: delivery.shareURL.path,
@@ -738,8 +1120,19 @@ final class AppStore: ObservableObject {
     /// and orphaned thumbnails. Never touches wallpapers saved in the external folder.
     /// Callers must not run this while a conversion is running or being named.
     func cleanUnusedFiles(completion: (() -> Void)? = nil) {
-        guard !pendingQueueLoadFailed, !metaLoadFailed else {
-            logError("cleanup blocked: pending queue or wallpaper metadata could not be decoded")
+        guard !pendingQueueLoadFailed, !metaLoadFailed,
+              isValidPendingRecords(pendingWallpapers),
+              isValidMetadataRecords(Array(wallpaperMeta.values)) else {
+            logError("cleanup blocked: pending or metadata validation failed")
+            DispatchQueue.main.async {
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+                completion?()
+            }
+            return
+        }
+
+        guard let cleanup = fileOperationCoordinator.beginCleanup() else {
+            logError("cleanup deferred: file operations are active")
             DispatchQueue.main.async {
                 self.notice = Notice(message: Loc.t("pending.err.persist"))
                 completion?()
@@ -749,21 +1142,161 @@ final class AppStore: ObservableObject {
 
         let pending = pendingWallpapers
         let metas = Array(wallpaperMeta.values)
+
         ioQueue.async {
+            defer { cleanup.finish() }
+
             let fm = FileManager.default
-            let keepVideos = Set(pending.map { $0.videoFilename })
+
             let keepStaging = Set(pending.map { $0.stagingFilename })
-            let keepThumbs = Set(pending.compactMap { $0.thumbnailFilename } + metas.compactMap { $0.thumbnailFilename })
-            for u in self.list(self.libraryDir) where !keepVideos.contains(u.lastPathComponent) { try? fm.removeItem(at: u) }
-            for u in self.list(self.outputDir) where !keepStaging.contains(u.lastPathComponent) { try? fm.removeItem(at: u) }
-            for u in self.list(self.thumbsDir) where !keepThumbs.contains(u.lastPathComponent) {
-                try? fm.removeItem(at: u); ThumbnailCache.shared.remove(u.lastPathComponent)
+            let keepThumbs = Set(
+                pending.compactMap { $0.thumbnailFilename } +
+                metas.compactMap { $0.thumbnailFilename }
+            )
+
+            func inspectDirectory(
+                _ directory: URL,
+                allowedExtensions: Set<String>
+            ) throws -> [URL] {
+                let root = try directory.resourceValues(forKeys: [
+                    .isDirectoryKey, .isSymbolicLinkKey
+                ])
+
+                guard root.isDirectory == true,
+                      root.isSymbolicLink != true else {
+                    throw NSError(
+                        domain: "MJWallpaper.Cleanup",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Unsafe cleanup directory"]
+                    )
+                }
+
+                let entries = try fm.contentsOfDirectory(
+                    at: directory,
+                    includingPropertiesForKeys: [
+                        .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey
+                    ]
+                )
+
+                var files: [URL] = []
+
+                for url in entries where !url.lastPathComponent.hasPrefix(".") {
+                    let values = try url.resourceValues(forKeys: [
+                        .isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey
+                    ])
+
+                    guard values.isSymbolicLink != true,
+                          values.isRegularFile == true,
+                          values.isDirectory != true,
+                          allowedExtensions.contains(url.pathExtension.lowercased()) else {
+                        throw NSError(
+                            domain: "MJWallpaper.Cleanup",
+                            code: 2,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "Unexpected item in cleanup directory: \(url.lastPathComponent)"
+                            ]
+                        )
+                    }
+
+                    files.append(url)
+
+                }
+
+                return files
+
             }
-            self.logError("cleanup of unused internal files finished")
-            self.reload()
-            self.refreshStorageStats()
-            DispatchQueue.main.async { completion?() }
+
+            do {
+
+                // Preflight all directories before deleting anything.
+
+                _ = try inspectDirectory(
+
+                    self.libraryDir,
+
+                    allowedExtensions: self.allowedVideoExtensions
+
+                )
+
+                let staging = try inspectDirectory(
+
+                    self.outputDir,
+
+                    allowedExtensions: ["tendies"]
+
+                )
+
+                let thumbnails = try inspectDirectory(
+
+                    self.thumbsDir,
+
+                    allowedExtensions: ["jpg"]
+
+                )
+
+                func removeUnused(_ files: [URL], keeping names: Set<String>) {
+
+                    for url in files where !names.contains(url.lastPathComponent) {
+
+                        do {
+
+                            try fm.removeItem(at: url)
+
+                            if url.deletingLastPathComponent().standardizedFileURL ==
+
+                                self.thumbsDir.standardizedFileURL {
+
+                                ThumbnailCache.shared.remove(url.lastPathComponent)
+
+                            }
+
+                        } catch {
+
+                            self.logError(
+
+                                "cleanup item removal failed: \(url.lastPathComponent): \(error)"
+
+                            )
+
+                        }
+
+                    }
+
+                }
+
+                // Imported library videos are persistent user data; never delete them here.
+
+                removeUnused(staging, keeping: keepStaging)
+
+                removeUnused(thumbnails, keeping: keepThumbs)
+
+                self.logError("validated cleanup finished")
+
+                self.reload()
+
+                self.refreshStorageStats()
+
+            } catch {
+
+                self.logError("cleanup aborted before deletion: \(error)")
+
+                DispatchQueue.main.async {
+
+                    self.notice = Notice(message: Loc.t("pending.err.persist"))
+
+                }
+
+            }
+
+            DispatchQueue.main.async {
+
+                completion?()
+
+            }
+
         }
+
     }
 
     private func resolveOutputFolder() -> URL? {
@@ -794,7 +1327,7 @@ final class AppStore: ObservableObject {
         }
         do {
             let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
-            let probe = url.appendingPathComponent(".mj-wallpaper-access-test")
+            let probe = url.appendingPathComponent(".mj-wallpaper-access-test-\(UUID().uuidString)")
             try Data("MJ".utf8).write(to: probe, options: .atomic)
             try FileManager.default.removeItem(at: probe)
             ud.set(bookmark, forKey: Self.outputBookmarkKey)
@@ -871,7 +1404,22 @@ final class AppStore: ObservableObject {
     /// is set, which is only used for private temp copies created by the Photos picker.
     /// Success means a verified, playable copy exists inside the library.
     func importVideos(_ urls: [URL], removeSources: Bool = false, completion: ((ImportSummary) -> Void)? = nil) {
+        guard let operation = fileOperationCoordinator.beginOperation(
+            kind: "import",
+            protectedURLs: urls
+        ) else {
+            var summary = ImportSummary()
+            summary.failures.append("Import deferred: file operations are active")
+            DispatchQueue.main.async {
+                self.notice = Notice(message: Loc.t("pending.err.persist"))
+                completion?(summary)
+            }
+            return
+        }
+
         ioQueue.async {
+            defer { operation.finish() }
+
             var summary = ImportSummary()
             for u in urls {
                 do {
@@ -884,9 +1432,12 @@ final class AppStore: ObservableObject {
                     self.logError("import failed: \(msg)")
                 }
             }
+
             let done = summary
             self.reload {
-                if !done.failures.isEmpty { self.notice = Notice(message: done.failures.joined(separator: "\n")) }
+                if !done.failures.isEmpty {
+                    self.notice = Notice(message: done.failures.joined(separator: "\n"))
+                }
                 completion?(done)
             }
         }
@@ -942,9 +1493,27 @@ final class AppStore: ObservableObject {
     }
 
     func delete(_ u: URL) {
+        guard let operation = fileOperationCoordinator.beginOperation(
+            kind: "external-delete",
+            protectedURLs: [u]
+        ) else {
+            DispatchQueue.main.async {
+                self.notice = Notice(message: Loc.t("deliver.err.save"))
+            }
+            return
+        }
+
         ioQueue.async {
-            guard u.pathExtension.lowercased() == "tendies" else {
-                self.logError("external output delete rejected: invalid extension")
+            var handedOff = false
+            defer {
+                if !handedOff {
+                    operation.finish()
+                }
+            }
+
+            guard u.isFileURL,
+                  u.pathExtension.lowercased() == "tendies" else {
+                self.logError("external output delete rejected: invalid file URL or extension")
                 DispatchQueue.main.async {
                     self.notice = Notice(message: Loc.t("deliver.err.save"))
                 }
@@ -960,7 +1529,10 @@ final class AppStore: ObservableObject {
                 return
             }
 
-            guard u.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL else {
+            let target = u.standardizedFileURL
+            let outputFolder = folder.standardizedFileURL
+
+            guard target.deletingLastPathComponent() == outputFolder else {
                 self.logError("external output delete rejected: path is outside selected folder")
                 DispatchQueue.main.async {
                     self.notice = Notice(message: Loc.t("deliver.err.save"))
@@ -978,98 +1550,305 @@ final class AppStore: ObservableObject {
             defer { folder.stopAccessingSecurityScopedResource() }
 
             let fm = FileManager.default
-            guard fm.fileExists(atPath: u.path) else {
-                self.logError("external output delete skipped: file missing at \(u.path)")
+
+            guard (try? fm.destinationOfSymbolicLink(atPath: folder.path)) == nil,
+                  let folderValues = try? folder.resourceValues(
+                      forKeys: [.isDirectoryKey, .isSymbolicLinkKey]
+                  ),
+                  folderValues.isDirectory == true,
+                  folderValues.isSymbolicLink != true else {
+                self.logError("external output delete rejected: unsafe output folder")
                 DispatchQueue.main.async {
                     self.notice = Notice(message: Loc.t("deliver.err.save"))
+                }
+                return
+            }
+
+            func isRegularNonSymbolicFile(at url: URL) -> Bool {
+                guard let values = try? url.resourceValues(
+                    forKeys: [.isSymbolicLinkKey, .fileResourceTypeKey]
+                ) else {
+                    return false
+                }
+
+
+
+                return values.isSymbolicLink == false &&
+
+                       values.fileResourceType == .regular
+
+            }
+
+            guard fm.fileExists(atPath: target.path),
+
+                  isRegularNonSymbolicFile(at: target) else {
+
+                self.logError("external output delete rejected: target missing or unsafe")
+
+                DispatchQueue.main.async {
+
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+
                     self.reload()
+
                 }
+
                 return
+
             }
 
-            let key = u.lastPathComponent
-            var removedMeta: WallpaperMeta?
-            var metadataReady = false
+            let key = target.lastPathComponent
 
-            DispatchQueue.main.sync {
+            guard let selectedMeta = DispatchQueue.main.sync(execute: {
+
                 guard !self.metaLoadFailed else {
+
                     self.notice = Notice(message: Loc.t("meta.err.corrupt"))
-                    return
+
+                    return nil
+
                 }
 
-                if let meta = self.wallpaperMeta[key] {
-                    removedMeta = meta
-                    self.wallpaperMeta[key] = nil
-                    guard self.persistWallpaperMeta() else {
-                        self.wallpaperMeta[key] = meta
-                        self.notice = Notice(message: Loc.t("pending.err.persist"))
-                        return
-                    }
+                guard let meta = self.wallpaperMeta[key],
+
+                      meta.outputFilename == key,
+
+                      URL(fileURLWithPath: meta.outputPath).standardizedFileURL == target else {
+
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+
+                    return nil
+
                 }
-                metadataReady = true
+
+                return meta
+
+            }) else {
+
+                self.logError("external output delete blocked: metadata ownership could not be verified")
+
+                return
+
             }
 
-            guard metadataReady else {
-                self.logError("external output delete blocked: metadata could not be safely updated")
+            let journal = DeletionJournalEntry(
+
+                id: selectedMeta.id,
+
+                outputFilename: key,
+
+                outputPath: target.path,
+
+                createdAt: Date()
+
+            )
+
+            guard self.persistDeletionJournal(journal) else {
+
+                self.logError("external output delete blocked: deletion journal could not be persisted")
+
+                DispatchQueue.main.async {
+
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+
+                }
+
                 return
+
             }
 
             do {
-                // File Provider locations require coordinated deletion.
+
                 var coordinationError: NSError?
+
                 var removalError: Error?
 
                 NSFileCoordinator(filePresenter: nil).coordinate(
-                    writingItemAt: u,
+
+                    writingItemAt: target,
+
                     options: .forDeleting,
+
                     error: &coordinationError
+
                 ) { coordinatedURL in
+
                     do {
+
+                        guard coordinatedURL.standardizedFileURL == target,
+
+                              isRegularNonSymbolicFile(at: coordinatedURL) else {
+
+                            throw NSError(
+
+                                domain: "MJWallpaper.Delete",
+
+                                code: 2,
+
+                                userInfo: [
+
+                                    NSLocalizedDescriptionKey:
+
+                                        "Deletion target changed or is not a regular file"
+
+                                ]
+
+                            )
+
+                        }
+
                         try fm.removeItem(at: coordinatedURL)
+
                     } catch {
+
                         removalError = error
+
                     }
+
                 }
 
                 if let error = coordinationError {
+
                     throw error
-                }
-                if let error = removalError {
-                    throw error
+
                 }
 
-                guard !fm.fileExists(atPath: u.path) else {
+                if let error = removalError {
+
+                    throw error
+
+                }
+
+                guard !fm.fileExists(atPath: target.path) else {
+
                     throw NSError(
+
                         domain: "MJWallpaper.Delete",
+
                         code: 1,
-                        userInfo: [NSLocalizedDescriptionKey: "File still exists after coordinated deletion"]
+
+                        userInfo: [
+
+                            NSLocalizedDescriptionKey:
+
+                                "File still exists after coordinated deletion"
+
+                        ]
+
                     )
+
                 }
+
             } catch {
+
                 self.logError("external output delete failed: \(error)")
-                if let meta = removedMeta {
-                    DispatchQueue.main.sync {
-                        self.wallpaperMeta[key] = meta
-                        if !self.persistWallpaperMeta() {
-                            self.logError("CRITICAL: metadata rollback failed after external delete failure")
-                        }
+
+                if fm.fileExists(atPath: target.path),
+
+                   isRegularNonSymbolicFile(at: target) {
+
+                    if !self.clearDeletionJournal() {
+
+                        self.logError("CRITICAL: failed deletion journal could not be cleared; recovery required")
+
                     }
+
+                } else {
+
+                    self.logError("external output delete outcome is ambiguous; journal preserved for recovery")
+
                 }
+
                 DispatchQueue.main.async {
+
                     self.notice = Notice(message: Loc.t("deliver.err.save"))
+
                     self.reload()
+
                 }
+
                 return
+
             }
+
+            let metadataCommitted = DispatchQueue.main.sync {
+
+                guard !self.metaLoadFailed,
+
+                      let current = self.wallpaperMeta[key],
+
+                      current.id == selectedMeta.id,
+
+                      current.outputFilename == key,
+
+                      URL(fileURLWithPath: current.outputPath).standardizedFileURL == target else {
+
+                    self.logError("CRITICAL: deleted file metadata identity changed; journal preserved")
+
+                    self.notice = Notice(message: Loc.t("deliver.err.save"))
+
+                    return false
+
+                }
+
+                self.wallpaperMeta[key] = nil
+
+                guard self.persistWallpaperMeta() else {
+
+                    self.wallpaperMeta[key] = current
+
+                    self.logError("CRITICAL: metadata persistence failed after physical deletion; journal preserved")
+
+                    self.notice = Notice(message: Loc.t("pending.err.persist"))
+
+                    return false
+
+                }
+
+                return true
+
+            }
+
+            guard metadataCommitted else {
+
+                DispatchQueue.main.async {
+
+                    self.reload()
+
+                }
+
+                return
+
+            }
+
+            if !self.clearDeletionJournal() {
+
+                self.logError("deletion completed but journal cleanup failed; startup recovery will reconcile it")
+
+            }
+
+            handedOff = true
 
             DispatchQueue.main.async {
-                if let meta = removedMeta {
-                    self.releaseThumbnail(meta.thumbnailFilename, excludingMeta: meta.id)
-                }
+
+                defer { operation.finish() }
+
+                self.releaseThumbnail(
+
+                    selectedMeta.thumbnailFilename,
+
+                    excludingMeta: selectedMeta.id
+
+                )
+
                 self.refreshStorageStats()
+
                 self.reload()
+
             }
+
         }
+
     }
 
     func deleteOutput(_ f: OutputFile) { delete(f.url) }
@@ -1083,19 +1862,28 @@ final class AppStore: ObservableObject {
             DeliveryResult(shareURL: file, errorKey: "deliver.err.save", errorDetail: detail)
         }
 
+        func isNameCollision(_ error: Error) -> Bool {
+            let nsError = error as NSError
+            return nsError.code == NSFileWriteFileExistsError
+                || (error as? CocoaError)?.code == .fileWriteFileExists
+        }
+
         guard file.deletingLastPathComponent().standardizedFileURL == outputDir.standardizedFileURL else {
             logError("deliver rejected unexpected staging path")
             return failure("unexpected staging location")
         }
+
         let sourceSize = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
         guard FileManager.default.fileExists(atPath: file.path), sourceSize > 0 else {
             logError("deliver source missing or empty: \(file.path)")
             return failure("staging file missing or empty")
         }
+
         guard let folder = resolveOutputFolder() else {
             DispatchQueue.main.async { self.outputFolderNeedsSelection = true }
             return failure("No accessible output folder is selected")
         }
+
         let access = folder.startAccessingSecurityScopedResource()
         guard access else {
             DispatchQueue.main.async { self.outputFolderNeedsSelection = true }
@@ -1103,63 +1891,158 @@ final class AppStore: ObservableObject {
         }
         defer { folder.stopAccessingSecurityScopedResource() }
 
-        let base = AppStore.cleanName(requestedName, fallback: fallbackName)
-        // The name is re-checked at save time: files may have changed while the card was open.
-        var destination = uniqueURL(in: folder, base: base, ext: "tendies")
-        var failureError: Error?
-        for _ in 0..<4 {
-            destination = uniqueURL(in: folder, base: base, ext: "tendies")
-            var coordinationError: NSError?
-            var copyError: Error?
-            var cleanupError: Error?
-            NSFileCoordinator(filePresenter: nil).coordinate(
-                readingItemAt: file, options: [],
-                writingItemAt: destination, options: [],
-                error: &coordinationError
-            ) { sourceURL, destinationURL in
-                do {
-                    try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
-                } catch {
-                    copyError = error
-                    let nsError = error as NSError
-                    let isNameCollision =
-                        (error as? CocoaError)?.code == .fileWriteFileExists ||
-                        nsError.code == NSFileWriteFileExistsError
+        let temporaryDirectory = folder.appendingPathComponent(
+            ".mj-delivery-\(UUID().uuidString)",
+            isDirectory: true
+        )
 
-                    if !isNameCollision &&
-                       FileManager.default.fileExists(atPath: destinationURL.path) {
-                        do {
-                            try FileManager.default.removeItem(at: destinationURL)
-                        } catch {
-                            cleanupError = error
-                        }
-                    }
-                }
-            }
-            if let cleanupError = cleanupError {
-                logError("partial delivery cleanup failed: \(cleanupError)")
-            }
-            failureError = coordinationError ?? copyError
-            if let e = failureError, (e as? CocoaError)?.code == .fileWriteFileExists || (e as NSError).code == NSFileWriteFileExistsError {
-                continue            // someone took the name just now: pick the next free one
-            }
-            break
-        }
-        if let error = failureError {
-            logError("external delivery copy failed: \(error)")
+        do {
+            try FileManager.default.createDirectory(
+                at: temporaryDirectory,
+                withIntermediateDirectories: false
+            )
+        } catch {
+            logError("delivery temporary directory creation failed: \(error)")
             return failure(error.localizedDescription)
         }
 
-        let destinationSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        guard FileManager.default.fileExists(atPath: destination.path), destinationSize == sourceSize, destinationSize > 0 else {
-            try? FileManager.default.removeItem(at: destination)
-            logError("external delivery verification failed: \(destination.path)")
-            return failure("External file verification failed")
+        defer {
+            do {
+                try FileManager.default.removeItem(at: temporaryDirectory)
+            } catch {
+                logError("delivery temporary directory cleanup failed: \(error)")
+            }
         }
-        logError("external delivery verified and retained for transaction: \(destination.lastPathComponent), \(destinationSize) bytes")
-        return DeliveryResult(shareURL: destination)
-    }
 
+        let temporaryFile = temporaryDirectory.appendingPathComponent("payload.tendies")
+        var copyCoordinationError: NSError?
+        var copyError: Error?
+
+        NSFileCoordinator(filePresenter: nil).coordinate(
+            readingItemAt: file,
+            options: [],
+            writingItemAt: temporaryFile,
+            options: [],
+            error: &copyCoordinationError
+        ) { sourceURL, temporaryURL in
+            do {
+                try FileManager.default.copyItem(at: sourceURL, to: temporaryURL)
+            } catch {
+                copyError = error
+            }
+        }
+
+        if let error = copyCoordinationError ?? copyError {
+            logError("delivery temporary copy failed: \(error)")
+            return failure(error.localizedDescription)
+        }
+
+        let temporarySize = ((try? FileManager.default.attributesOfItem(atPath: temporaryFile.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        guard FileManager.default.fileExists(atPath: temporaryFile.path),
+              temporarySize == sourceSize,
+              temporarySize > 0 else {
+            logError("delivery temporary file verification failed")
+            return failure("Temporary file verification failed")
+
+        }
+
+        let base = AppStore.cleanName(requestedName, fallback: fallbackName)
+
+        var deliveredURL: URL?
+
+        var finalError: Error?
+
+        for _ in 0..<4 {
+
+            let candidate = uniqueURL(in: folder, base: base, ext: "tendies")
+
+            var moveCoordinationError: NSError?
+
+            var moveError: Error?
+
+            NSFileCoordinator(filePresenter: nil).coordinate(
+
+                writingItemAt: candidate,
+
+                options: [],
+
+                error: &moveCoordinationError
+
+            ) { destinationURL in
+
+                do {
+
+                    try FileManager.default.moveItem(
+
+                        at: temporaryFile,
+
+                        to: destinationURL
+
+                    )
+
+                } catch {
+
+                    moveError = error
+
+                }
+
+            }
+
+            if let error = moveCoordinationError ?? moveError {
+
+                if isNameCollision(error) {
+
+                    continue
+
+                }
+
+                finalError = error
+
+                break
+
+            }
+
+            deliveredURL = candidate
+
+            break
+
+        }
+
+        if let error = finalError {
+
+            logError("external delivery move failed: \(error)")
+
+            return failure(error.localizedDescription)
+
+        }
+
+        guard let destination = deliveredURL else {
+
+            logError("external delivery could not reserve a destination")
+
+            return failure("Unable to create a unique destination")
+
+        }
+
+        let destinationSize = ((try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? NSNumber)?.int64Value ?? 0
+
+        guard FileManager.default.fileExists(atPath: destination.path),
+
+              destinationSize == sourceSize,
+
+              destinationSize > 0 else {
+
+            logError("external delivery verification failed: \(destination.path)")
+
+            return failure("External file verification failed")
+
+        }
+
+        logError("external delivery verified and retained for transaction: \(destination.lastPathComponent), \(destinationSize) bytes")
+
+        return DeliveryResult(shareURL: destination)
+
+    }
     // MARK: naming
 
     static func cleanName(_ name: String, fallback: String) -> String {
@@ -1185,15 +2068,36 @@ final class AppStore: ObservableObject {
     }
 
     private func cleanTemporaryFiles() {
+        guard let cleanup = fileOperationCoordinator.beginCleanup() else {
+            logError("temporary cleanup deferred: file operations are active")
+            return
+        }
+
         ioQueue.async {
-            let tmp = FileManager.default.temporaryDirectory
-            for u in (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? []
-            where u.lastPathComponent.hasPrefix("mj-import-") || u.lastPathComponent.hasPrefix("wallpaper-") {
-                try? FileManager.default.removeItem(at: u)
-            }
-            for u in (try? FileManager.default.contentsOfDirectory(at: self.libraryDir, includingPropertiesForKeys: nil)) ?? []
-            where u.lastPathComponent.hasPrefix(".import-") {
-                try? FileManager.default.removeItem(at: u)
+            defer { cleanup.finish() }
+
+            let fm = FileManager.default
+            let supportedExtensions = Set(VideoProbe.supportedExtensions)
+
+            for url in (try? fm.contentsOfDirectory(at: self.libraryDir, includingPropertiesForKeys: nil)) ?? [] {
+                let name = url.lastPathComponent
+                guard name.hasPrefix(".import-") else { continue }
+
+                let suffix = String(name.dropFirst(".import-".count))
+                guard let separator = suffix.lastIndex(of: ".") else { continue }
+
+                let identifier = String(suffix[..<separator])
+                let ext = String(suffix[suffix.index(after: separator)...]).lowercased()
+
+                guard UUID(uuidString: identifier) != nil,
+                      supportedExtensions.contains(ext),
+                      let attributes = try? fm.attributesOfItem(atPath: url.path),
+                      let fileType = attributes[.type] as? FileAttributeType,
+                      fileType == .typeRegular else {
+                    continue
+                }
+
+                try? fm.removeItem(at: url)
             }
         }
     }

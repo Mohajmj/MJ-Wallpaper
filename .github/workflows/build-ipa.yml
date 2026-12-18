@@ -1,5 +1,5 @@
 
-name: Build MJ-Wallpaper 1.2.2
+name: Build MJ-Wallpaper 2.0.0
 
 on:
   workflow_dispatch:
@@ -10,9 +10,9 @@ permissions:
   contents: read
 
 env:
-  APP_VERSION: "1.2.2"
-  APP_BUILD: "5"
-  IPA_NAME: MJ-Wallpaper-1.2.2.ipa
+  APP_VERSION: "2.0.0"
+  APP_BUILD: "6"
+  IPA_NAME: MJ-Wallpaper-2.0.0.ipa
 
 jobs:
   ipa:
@@ -30,8 +30,8 @@ jobs:
           test -f Resources/Video-B-anim.tendies
           test -f Resources/Assets.xcassets/AppIcon.appiconset/Contents.json
           test -f Sources/Engine/ThumbnailService.swift
-          grep -q 'MARKETING_VERSION: "1.2.2"' project.yml
-          grep -q 'CURRENT_PROJECT_VERSION: "5"' project.yml
+          grep -q 'MARKETING_VERSION: "2.0.0"' project.yml
+          grep -q 'CURRENT_PROJECT_VERSION: "6"' project.yml
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -62,13 +62,13 @@ jobs:
           assert str(info.get("CFBundleVersion")) == os.environ["APP_BUILD"], info
           assert info.get("UIFileSharingEnabled") is True, info
           assert info.get("LSSupportsOpeningDocumentsInPlace") is True, info
-          print("PASS: IPA version 1.2.2 (5)")
+          print("PASS: IPA version 2.0.0 (6)")
           print("PASS: Files sharing enabled")
           print("PASS: Open documents in place enabled")
           PYVERIFY
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: MJ-Wallpaper-1.2.2-unsigned-IPA
+          name: MJ-Wallpaper-2.0.0-unsigned-IPA
           path: ${{ env.IPA_NAME }}
           if-no-files-found: error

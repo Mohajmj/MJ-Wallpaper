@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds a genuinely UNSIGNED MJ-Wallpaper-<version>.ipa (e.g. MJ-Wallpaper-1.2.2.ipa). Requires macOS + Xcode (free) + XcodeGen (brew install xcodegen).
+# Builds a genuinely UNSIGNED MJ-Wallpaper-<version>.ipa (e.g. MJ-Wallpaper-2.0.0.ipa). Requires macOS + Xcode (free) + XcodeGen (brew install xcodegen).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 xcodegen generate

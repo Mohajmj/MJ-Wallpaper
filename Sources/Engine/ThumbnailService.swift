@@ -68,27 +68,61 @@ enum ThumbnailService {
     }
 
     private static func write(_ image: CGImage, to url: URL) -> Bool {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return false }
-        let tmp = dir.appendingPathComponent(".tmp-" + UUID().uuidString)
-        defer { try? fm.removeItem(at: tmp) }   // no-op after a successful replace/move
 
-        guard let dest = CGImageDestinationCreateWithURL(tmp as CFURL, "public.jpeg" as CFString, 1, nil) else { return false }
-        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-        guard CGImageDestinationFinalize(dest),
-              let size = (try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber, size.intValue > 0 else { return false }
+        let fm = FileManager.default
+
+        let dir = url.deletingLastPathComponent()
+
+        guard url.pathExtension.lowercased() == "jpg",
+
+              (try? fm.destinationOfSymbolicLink(atPath: dir.path)) == nil,
+
+              let dirValues = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+
+              dirValues.isDirectory == true,
+
+              dirValues.isSymbolicLink != true,
+
+              (try? fm.destinationOfSymbolicLink(atPath: url.path)) == nil,
+
+              !fm.fileExists(atPath: url.path) else { return false }
+
+        let tmp = dir.appendingPathComponent(".tmp-" + UUID().uuidString)
+
+        defer { try? fm.removeItem(at: tmp) }
+
+        guard let destination = CGImageDestinationCreateWithURL(
+
+            tmp as CFURL, "public.jpeg" as CFString, 1, nil
+
+        ) else { return false }
+
+        CGImageDestinationAddImage(
+
+            destination, image,
+
+            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+
+        )
+
+        guard CGImageDestinationFinalize(destination),
+
+              let size = (try? fm.attributesOfItem(atPath: tmp.path))?[.size] as? NSNumber,
+
+              size.intValue > 0 else { return false }
 
         do {
-            if fm.fileExists(atPath: url.path) {
-                _ = try fm.replaceItemAt(url, withItemAt: tmp)   // atomic; keeps the old file on failure
-            } else {
-                try fm.moveItem(at: tmp, to: url)
-            }
+
+            try fm.moveItem(at: tmp, to: url)
+
             return true
+
         } catch {
+
             return false
+
         }
+
     }
 }
 
