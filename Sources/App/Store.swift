@@ -1598,7 +1598,7 @@ private func publish(_ work: @escaping () -> Void) {
 
             let key = target.lastPathComponent
 
-            guard let selectedMeta = DispatchQueue.main.sync(execute: {
+            guard let selectedMeta = DispatchQueue.main.sync(execute: { () -> WallpaperMeta? in
 
                 guard !self.metaLoadFailed else {
 
