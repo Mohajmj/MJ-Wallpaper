@@ -739,6 +739,7 @@ struct ReportsView: View {
     @EnvironmentObject var store: AppStore
     @State private var tab = 0
     @State private var confirmClear = false
+    @State private var shareItem: ShareItem?
 
     var body: some View {
         ZStack {
@@ -780,7 +781,25 @@ struct ReportsView: View {
         }
         .navigationBarTitle(Text(Loc.t("tab.reports")), displayMode: .inline)
         .navigationBarHidden(false)
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button { confirmClear = true } label: { Image(systemName: "trash") } } }
+        .toolbar {
+
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+
+                Button {
+
+                    shareItem = ShareItem(url: tab == 0 ? store.reportsURL : store.historyURL)
+
+                } label: { Image(systemName: "square.and.arrow.up") }
+
+                .disabled(tab == 0 ? store.reports.isEmpty : store.history.isEmpty)
+
+                Button { confirmClear = true } label: { Image(systemName: "trash") }
+
+            }
+
+        }
+
+        .sheet(item: $shareItem) { item in ShareSheet(items: [item.url]) }
         .alert(isPresented: $confirmClear) {
             Alert(title: L("common.confirm"), primaryButton: .destructive(L("reports.clear")) {
                 store.clear(tab == 0 ? store.reportsURL : store.historyURL) }, secondaryButton: .cancel(L("common.cancel")))
@@ -793,6 +812,7 @@ struct ErrorLogView: View {
     @EnvironmentObject var store: AppStore
     @State private var confirmClear = false
     @State private var text = ""
+    @State private var shareItem: ShareItem?
     var body: some View {
         ZStack {
             MJBackground()
@@ -803,7 +823,25 @@ struct ErrorLogView: View {
         }
         .navigationBarTitle(Text(Loc.t("settings.errors")), displayMode: .inline)
         .navigationBarHidden(false)
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button { confirmClear = true } label: { Image(systemName: "trash") } } }
+        .toolbar {
+
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+
+                Button {
+
+                    shareItem = ShareItem(url: store.errorsURL)
+
+                } label: { Image(systemName: "square.and.arrow.up") }
+
+                .disabled(text.isEmpty)
+
+                Button { confirmClear = true } label: { Image(systemName: "trash") }
+
+            }
+
+        }
+
+        .sheet(item: $shareItem) { item in ShareSheet(items: [item.url]) }
         .alert(isPresented: $confirmClear) {
             Alert(title: L("common.confirm"), primaryButton: .destructive(L("settings.errors.clear")) {
                 store.clear(store.errorsURL); text = "" }, secondaryButton: .cancel(L("common.cancel")))

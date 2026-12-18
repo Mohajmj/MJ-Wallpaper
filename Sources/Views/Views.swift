@@ -2,11 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum RootSheet: Identifiable {
-    case settings, library(initialTab: Int), photos, files, share(URL), outputFolder
+    case settings, library(initialTab: Int), details(OutputFile), photos, files, share(URL), outputFolder
     var id: String {
         switch self {
         case .settings: return "settings"
         case .library(let t): return "library-\(t)"
+        case .details(let output): return "details-" + output.url.path
         case .photos: return "photos"
         case .files: return "files"
         case .share(let u): return "share-" + u.path
@@ -43,7 +44,6 @@ struct RootView: View {
     @State private var sheet: RootSheet?
     @State private var rootAlert: RootAlert?
     @State private var libraryTab = 0
-    @State private var detailsOutput: OutputFile?
     @State private var compactCreateVisible = false
     @State private var createButtonInitialY: CGFloat? = nil
     @State private var currentScrollOffset: CGFloat = 0
@@ -84,7 +84,7 @@ struct RootView: View {
                                     }
                                 },
                                 onRequestDetails: { output in
-                                    detailsOutput = output
+                                    sheet = .details(output)
                                 },
                                 onRequestDelete: { item in
                                     rootAlert = .library(item)
@@ -125,34 +125,6 @@ struct RootView: View {
 
             .coordinateSpace(name: "homeScroll")
             if showSourceChooser { sourceChooser.zIndex(9) }
-            if let output = detailsOutput {
-                MJOverlay(dismiss: {
-                    withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = nil }
-
-                }) {
-
-                    DetailsCard(
-
-                        output: output,
-
-                        thumbnail: store.meta(for: output)?.thumbnailFilename,
-
-                        onClose: {
-
-                            withAnimation(.easeInOut(duration: 0.22)) { detailsOutput = nil }
-
-                        }
-
-                    )
-
-                    .environmentObject(store)
-
-                }
-
-                .zIndex(9.5)
-
-            }
-
             if let item = namingItem {
                 MJOverlay {
                     NamingCard(item: item,
@@ -231,6 +203,12 @@ struct RootView: View {
 
                 onRequestDelete: { item in rootAlert = .library(item) }
 
+            ).environmentObject(store)
+        case .details(let output):
+            DetailsCard(
+                output: output,
+                thumbnail: store.meta(for: output)?.thumbnailFilename,
+                onClose: { sheet = nil }
             ).environmentObject(store)
         case .photos:
             PhotoVideoPicker(
